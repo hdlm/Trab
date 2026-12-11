@@ -1,0 +1,62 @@
+## Visual Studio / C++ / WinUI 3 .gitignore
+
+# User-specific files
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+.vs/
+CppProperties.json
+
+# Build results
+[Dd]ebug/
+[Dd]ebugPublic/
+[Rr]elease/
+[Rr]eleases/
+x64/
+x86/
+Win32/
+ARM/
+ARM64/
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+
+# C++/WinRT & XAML generated files
+Generated Files/
+
+# MSIX / AppX packaging
+AppPackages/
+BundleArtifacts/
+*.appx
+*.appxbundle
+*.appxupload
+*.msix
+*.msixbundle
+*.msixupload
+
+# Visual C++ cache and compiled artifacts
+ipch/
+*.aps
+*.ncb
+*.opendb
+*.opensdf
+*.sdf
+*.cachefile
+*.VC.db
+*.VC.VC.opendb
+*.obj
+*.pch
+*.pdb
+*.idb
+*.ilk
+*.exp
+*.tlog
+*.log
+*.lastbuildstate
+*.unsuccessfulbuild
+*.recipe
+*.pri
+*.winmd
+*.xbf

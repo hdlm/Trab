@@ -1,0 +1,9 @@
+<Solution>
+  <Configurations>
+    <BuildType Name="Debug" />
+    <BuildType Name="Release" />
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="Trab/Trab.vcxproj" Id="baf5ff07-a000-411e-bced-9f885aeb3b86" />
+</Solution>
