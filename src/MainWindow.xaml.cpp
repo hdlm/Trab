@@ -178,7 +178,7 @@ namespace
 
         auto executablePath = executable->wstring();
         auto encodedCommand = EncodePowerShellCommand(command);
-        std::wstring commandLine = L"\"" + executablePath + L"\" -NoProfile -NoLogo -NoExit -EncodedCommand ";
+        std::wstring commandLine = L"\"" + executablePath + L"\" -NoProfile -NoLogo -EncodedCommand ";
         commandLine.append(encodedCommand.begin(), encodedCommand.end());
 
         STARTUPINFOW startupInfo{};
@@ -634,31 +634,6 @@ namespace winrt::Trab::implementation
                 throw std::runtime_error("Could not read the selected profile file");
             }
             if (batchCommand.empty())
-            {
-                co_return;
-            }
-
-            StackPanel dialogContent;
-            dialogContent.Spacing(8);
-            TextBlock warning;
-            warning.Text(L"Run all commands in this profile in a new PowerShell window? They will run with this application's permissions.");
-            warning.TextWrapping(TextWrapping::Wrap);
-            dialogContent.Children().Append(warning);
-
-            TextBlock commandPreview;
-            commandPreview.Text(hstring{ batchCommand });
-            commandPreview.TextWrapping(TextWrapping::Wrap);
-            dialogContent.Children().Append(commandPreview);
-
-            ContentDialog confirmation;
-            confirmation.Title(box_value(L"Confirm profile launch"));
-            confirmation.Content(dialogContent);
-            confirmation.PrimaryButtonText(L"Run all");
-            confirmation.CloseButtonText(L"Cancel");
-            confirmation.DefaultButton(ContentDialogButton::Close);
-            confirmation.XamlRoot(sender.as<Button>().XamlRoot());
-
-            if (co_await confirmation.ShowAsync() != ContentDialogResult::Primary)
             {
                 co_return;
             }
