@@ -35,13 +35,16 @@ namespace winrt::Trab::implementation
         winrt::Windows::Foundation::IAsyncOperation<bool> ConfirmAndLaunchCommandAsync(std::wstring commandValue, std::wstring argumentsValue, int delayMilliseconds);
         void RefreshLaunchProfiles();
         void AddDescriptionInput(Microsoft::UI::Xaml::Controls::TextBox const& description);
+        winrt::fire_and_forget ChooseCommandIcon_Click(winrt::Windows::Foundation::IInspectable const& sender, Microsoft::UI::Xaml::RoutedEventArgs const& args);
         struct CommandRow
         {
             Microsoft::UI::Xaml::Controls::TextBox command;
             Microsoft::UI::Xaml::Controls::TextBox arguments;
             Microsoft::UI::Xaml::Controls::NumberBox delay;
+            Microsoft::UI::Xaml::Controls::Button iconButton;
+            uint32_t iconIndex{};
         };
-        void AddCommandRow(CommandRow const& command);
+        void AddCommandRow(CommandRow& command);
         std::map<std::wstring, Microsoft::UI::Xaml::Controls::TextBox> m_profileDescriptions;
         std::map<std::wstring, std::vector<CommandRow>> m_profileCommands;
         HWND m_windowHandle{};

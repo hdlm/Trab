@@ -67,11 +67,95 @@ namespace
         return command;
     }
 
+    struct CommandIconOption
+    {
+        Symbol symbol;
+        wchar_t const* name;
+    };
+
+    constexpr CommandIconOption CommandIconOptions[] =
+    {
+        { Symbol::Play, L"Play" },
+        { Symbol::Accept, L"Accept" },
+        { Symbol::Add, L"Add" },
+        { Symbol::AllApps, L"All apps" },
+        { Symbol::Attach, L"Attach" },
+        { Symbol::Audio, L"Audio" },
+        { Symbol::Back, L"Back" },
+        { Symbol::Calendar, L"Calendar" },
+        { Symbol::Camera, L"Camera" },
+        { Symbol::Cancel, L"Cancel" },
+        { Symbol::Comment, L"Comment" },
+        { Symbol::Accept, L"Accept" },
+        { Symbol::World, L"World" },
+        { Symbol::Contact, L"Contact" },
+        { Symbol::Copy, L"Copy" },
+        { Symbol::Delete, L"Delete" },
+        { Symbol::Download, L"Download" },
+        { Symbol::Edit, L"Edit" },
+        { Symbol::Favorite, L"Favorite" },
+        { Symbol::Flag, L"Flag" },
+        { Symbol::Folder, L"Folder" },
+        { Symbol::Globe, L"Globe" },
+        { Symbol::Help, L"Help" },
+        { Symbol::Home, L"Home" },
+        { Symbol::Link, L"Link" },
+        { Symbol::List, L"List" },
+        { Symbol::Mail, L"Mail" },
+        { Symbol::Map, L"Map" },
+        { Symbol::Message, L"Message" },
+        { Symbol::Microphone, L"Microphone" },
+        { Symbol::More, L"More" },
+        { Symbol::MusicInfo, L"Music" },
+        { Symbol::NewFolder, L"New folder" },
+        { Symbol::OpenFile, L"Open file" },
+        { Symbol::People, L"People" },
+        { Symbol::Phone, L"Phone" },
+        { Symbol::Pictures, L"Pictures" },
+        { Symbol::Pin, L"Pin" },
+        { Symbol::Preview, L"Preview" },
+        { Symbol::Refresh, L"Refresh" },
+        { Symbol::Remove, L"Remove" },
+        { Symbol::Rename, L"Rename" },
+        { Symbol::Save, L"Save" },
+        { Symbol::Find, L"Find" },
+        { Symbol::Setting, L"Settings" },
+        { Symbol::Share, L"Share" },
+        { Symbol::Shop, L"Shop" },
+        { Symbol::Stop, L"Stop" },
+        { Symbol::Sync, L"Sync" },
+        { Symbol::Tag, L"Tag" },
+        { Symbol::Clock, L"Clock" },
+        { Symbol::Upload, L"Upload" },
+        { Symbol::Video, L"Video" },
+        { Symbol::View, L"View" },
+        { Symbol::World, L"World" },
+        { Symbol::ZoomIn, L"Zoom in" },
+        { Symbol::ZoomOut, L"Zoom out" }
+    };
+
+    constexpr size_t CommandIconOptionCount = sizeof(CommandIconOptions) / sizeof(CommandIconOptions[0]);
+
+    constexpr uint32_t FindCommandIconIndex(Symbol symbol)
+    {
+        for (uint32_t index = 0; index < CommandIconOptionCount; ++index)
+        {
+            if (CommandIconOptions[index].symbol == symbol)
+            {
+                return index;
+            }
+        }
+        return 0;
+    }
+
+    constexpr uint32_t DefaultCommandIconIndex = FindCommandIconIndex(Symbol::Help);
+
     struct ProfileCommand
     {
         std::wstring command;
         std::wstring arguments;
         int delayMilliseconds{};
+        uint32_t iconIndex{};
     };
 
     ProfileCommand ParseProfileCommand(std::string const& line)
@@ -79,7 +163,7 @@ namespace
         auto firstSeparator = line.find(';');
         if (firstSeparator == std::string::npos)
         {
-            return { std::wstring(to_hstring(line)), L"", 0 };
+            return { std::wstring(to_hstring(line)), L"", 0, DefaultCommandIconIndex };
         }
 
         auto secondSeparator = line.find(';', firstSeparator + 1);
@@ -88,18 +172,32 @@ namespace
             throw std::runtime_error("Profile command entries must contain command, arguments, and delay");
         }
 
-        auto delayText = std::string_view(line).substr(secondSeparator + 1);
+        auto thirdSeparator = line.find(';', secondSeparator + 1);
+        auto delayEnd = thirdSeparator == std::string::npos ? line.size() : thirdSeparator;
+        auto delayText = std::string_view(line).substr(secondSeparator + 1, delayEnd - secondSeparator - 1);
         int delayMilliseconds{};
-        auto const [end, error] = std::from_chars(delayText.data(), delayText.data() + delayText.size(), delayMilliseconds);
-        if (error != std::errc{} || end != delayText.data() + delayText.size() || delayMilliseconds < 0)
+        auto const [delayParseEnd, delayError] = std::from_chars(delayText.data(), delayText.data() + delayText.size(), delayMilliseconds);
+        if (delayError != std::errc{} || delayParseEnd != delayText.data() + delayText.size() || delayMilliseconds < 0)
         {
             throw std::runtime_error("Profile command delay must be a non-negative integer");
+        }
+
+        uint32_t iconIndex{ DefaultCommandIconIndex };
+        if (thirdSeparator != std::string::npos)
+        {
+            auto iconText = std::string_view(line).substr(thirdSeparator + 1);
+            auto const [iconParseEnd, iconError] = std::from_chars(iconText.data(), iconText.data() + iconText.size(), iconIndex);
+            if (iconError != std::errc{} || iconParseEnd != iconText.data() + iconText.size() || iconIndex >= CommandIconOptionCount)
+            {
+                throw std::runtime_error("Profile command icon selection is invalid");
+            }
         }
 
         return {
             std::wstring(to_hstring(line.substr(0, firstSeparator))),
             std::wstring(to_hstring(line.substr(firstSeparator + 1, secondSeparator - firstSeparator - 1))),
-            delayMilliseconds
+            delayMilliseconds,
+            iconIndex
         };
     }
 
@@ -665,8 +763,9 @@ namespace winrt::Trab::implementation
                 command.command.Text(hstring{ profileCommand.command });
                 command.arguments.Text(hstring{ profileCommand.arguments });
                 command.delay.Value(profileCommand.delayMilliseconds);
+                command.iconIndex = profileCommand.iconIndex;
                 commands.push_back(command);
-                AddCommandRow(command);
+                AddCommandRow(commands.back());
             }
 
             if (input.bad())
@@ -689,10 +788,12 @@ namespace winrt::Trab::implementation
         }
 
         CommandRow command;
+        command.iconIndex = DefaultCommandIconIndex;
 
         auto profileName = unbox_value<hstring>(selectedItem.as<ComboBoxItem>().Content());
-        m_profileCommands[std::wstring(profileName)].push_back(command);
-        AddCommandRow(command);
+        auto& commands = m_profileCommands[std::wstring(profileName)];
+        commands.push_back(command);
+        AddCommandRow(commands.back());
     }
 
     void MainWindow::AddDescriptionInput(TextBox const& description)
@@ -702,7 +803,7 @@ namespace winrt::Trab::implementation
         CommandInputsPanel().Children().Append(description);
     }
 
-    void MainWindow::AddCommandRow(CommandRow const& command)
+    void MainWindow::AddCommandRow(CommandRow& command)
     {
         StackPanel row;
         row.Orientation(Orientation::Horizontal);
@@ -737,6 +838,12 @@ namespace winrt::Trab::implementation
         }
         row.Children().Append(command.delay);
 
+        command.iconButton = Button();
+        command.iconButton.Content(SymbolIcon(CommandIconOptions[command.iconIndex].symbol));
+        command.iconButton.Tag(box_value(command.iconIndex));
+        command.iconButton.Click({ this, &MainWindow::ChooseCommandIcon_Click });
+        row.Children().Append(command.iconButton);
+
         Button executeButton;
         executeButton.Content(SymbolIcon(Symbol::Play));
         executeButton.Tag(row);
@@ -750,6 +857,40 @@ namespace winrt::Trab::implementation
         row.Children().Append(removeButton);
 
         CommandInputsPanel().Children().Append(row);
+    }
+
+    fire_and_forget MainWindow::ChooseCommandIcon_Click(IInspectable const& sender, RoutedEventArgs const&)
+    {
+        auto lifetime = get_strong();
+        auto iconButton = sender.as<Button>();
+
+        ContentDialog dialog;
+        dialog.Title(box_value(hstring{ L"Choose a command icon" }));
+        dialog.CloseButtonText(L"Cancel");
+        dialog.XamlRoot(MainPivot().XamlRoot());
+
+        GridView iconPicker;
+        iconPicker.Width(320);
+        iconPicker.MaxHeight(360);
+        iconPicker.SelectionMode(ListViewSelectionMode::None);
+        for (uint32_t index = 0; index < CommandIconOptionCount; ++index)
+        {
+            Button optionButton;
+            optionButton.Width(44);
+            optionButton.Height(44);
+            optionButton.Content(SymbolIcon(CommandIconOptions[index].symbol));
+            ToolTipService::SetToolTip(optionButton, box_value(hstring{ CommandIconOptions[index].name }));
+            optionButton.Click([dialog, iconButton, index](IInspectable const&, RoutedEventArgs const&)
+            {
+                iconButton.Content(SymbolIcon(CommandIconOptions[index].symbol));
+                iconButton.Tag(box_value(index));
+                dialog.Hide();
+            });
+            iconPicker.Items().Append(optionButton);
+        }
+
+        dialog.Content(iconPicker);
+        co_await dialog.ShowAsync();
     }
 
     fire_and_forget MainWindow::LaunchProfile_Click(IInspectable const& sender, RoutedEventArgs const&)
@@ -956,7 +1097,8 @@ namespace winrt::Trab::implementation
                 }
                 auto delayMilliseconds = static_cast<long long>(std::llround(delayValue));
                 output << '\n' << to_string(ResolveExecutableValue(commandValue))
-                    << ';' << to_string(argumentsValue) << ';' << delayMilliseconds;
+                    << ';' << to_string(argumentsValue) << ';' << delayMilliseconds
+                    << ';' << unbox_value<uint32_t>(command.iconButton.Tag());
             }
 
             if (!output)
