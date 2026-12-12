@@ -2,6 +2,8 @@
 
 #include "MainWindow.g.h"
 
+#include <windows.h>
+#include <commctrl.h>
 #include <map>
 #include <string>
 #include <vector>
@@ -25,6 +27,11 @@ namespace winrt::Trab::implementation
         winrt::fire_and_forget ShowMessageAsync(winrt::hstring title, winrt::hstring message);
 
     private:
+        static LRESULT CALLBACK WindowSubclassProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR subclassId, DWORD_PTR referenceData);
+        bool AddTrayIcon();
+        void RemoveTrayIcon();
+        void RestoreFromTray();
+        void ShowTrayContextMenu();
         winrt::Windows::Foundation::IAsyncOperation<bool> ConfirmAndLaunchCommandAsync(std::wstring commandValue, std::wstring argumentsValue, int delayMilliseconds);
         void RefreshLaunchProfiles();
         void AddDescriptionInput(Microsoft::UI::Xaml::Controls::TextBox const& description);
@@ -37,6 +44,8 @@ namespace winrt::Trab::implementation
         void AddCommandRow(CommandRow const& command);
         std::map<std::wstring, Microsoft::UI::Xaml::Controls::TextBox> m_profileDescriptions;
         std::map<std::wstring, std::vector<CommandRow>> m_profileCommands;
+        HWND m_windowHandle{};
+        bool m_trayIconAdded{};
         uint32_t m_nextProfileNumber{ 1 };
     };
 }

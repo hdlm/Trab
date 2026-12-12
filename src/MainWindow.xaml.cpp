@@ -7,15 +7,22 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <commctrl.h>
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <shellapi.h>
 #include <string_view>
+#include <microsoft.ui.xaml.window.h>
 #include <winrt/Windows.Globalization.NumberFormatting.h>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
+
+#pragma comment(lib, "Comctl32.lib")
+#pragma comment(lib, "Shell32.lib")
+#pragma comment(lib, "User32.lib")
 
 using namespace winrt;
 using namespace Microsoft::UI::Windowing;
@@ -25,6 +32,12 @@ using namespace Microsoft::UI::Xaml::Controls;
 namespace
 {
     constexpr wchar_t ProfileDirectoryName[] = L"profiles";
+    constexpr UINT TrayIconMessage = WM_APP + 1;
+    constexpr UINT_PTR WindowSubclassIdentifier = 1;
+    constexpr UINT TrayIconIdentifier = 1;
+    constexpr UINT TrayMenuRestoreCommand = 1;
+    constexpr UINT TrayMenuLaunchCommandBase = 100;
+    constexpr UINT TrayMenuExitCommand = 2;
 
     std::wstring QuotePowerShellString(std::wstring const& value)
     {
@@ -204,6 +217,16 @@ namespace winrt::Trab::implementation
         appWindow.Title(L"Trab - Have a great workday");
         appWindow.Resize({ 420, 640 });
 
+        auto windowNative = this->try_as<::IWindowNative>();
+        if (windowNative)
+        {
+            windowNative->get_WindowHandle(&m_windowHandle);
+        }
+        if (!m_windowHandle || !SetWindowSubclass(m_windowHandle, WindowSubclassProc, WindowSubclassIdentifier, reinterpret_cast<DWORD_PTR>(this)))
+        {
+            MessageBoxW(m_windowHandle, L"Trab could not enable minimizing to the system tray.", L"Trab", MB_OK | MB_ICONERROR);
+        }
+
         std::vector<wchar_t> executablePathBuffer(32768);
         auto pathLength = GetModuleFileNameW(nullptr, executablePathBuffer.data(), static_cast<DWORD>(executablePathBuffer.size()));
         if (pathLength == 0 || pathLength >= executablePathBuffer.size())
@@ -289,6 +312,159 @@ namespace winrt::Trab::implementation
         }
 
         RefreshLaunchProfiles();
+    }
+
+    bool MainWindow::AddTrayIcon()
+    {
+        if (m_trayIconAdded)
+        {
+            return true;
+        }
+
+        NOTIFYICONDATAW iconData{};
+        iconData.cbSize = sizeof(iconData);
+        iconData.hWnd = m_windowHandle;
+        iconData.uID = TrayIconIdentifier;
+        iconData.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        iconData.uCallbackMessage = TrayIconMessage;
+        iconData.hIcon = reinterpret_cast<HICON>(GetClassLongPtrW(m_windowHandle, GCLP_HICONSM));
+        if (!iconData.hIcon)
+        {
+            iconData.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        }
+        wcscpy_s(iconData.szTip, L"Trab - Have a great workday");
+
+        m_trayIconAdded = Shell_NotifyIconW(NIM_ADD, &iconData) != FALSE;
+        return m_trayIconAdded;
+    }
+
+    void MainWindow::RemoveTrayIcon()
+    {
+        if (!m_trayIconAdded)
+        {
+            return;
+        }
+
+        NOTIFYICONDATAW iconData{};
+        iconData.cbSize = sizeof(iconData);
+        iconData.hWnd = m_windowHandle;
+        iconData.uID = TrayIconIdentifier;
+        Shell_NotifyIconW(NIM_DELETE, &iconData);
+        m_trayIconAdded = false;
+    }
+
+    void MainWindow::RestoreFromTray()
+    {
+        RemoveTrayIcon();
+        ShowWindow(m_windowHandle, SW_RESTORE);
+        SetForegroundWindow(m_windowHandle);
+    }
+
+    void MainWindow::ShowTrayContextMenu()
+    {
+        HMENU menu = CreatePopupMenu();
+        if (!menu)
+        {
+            MessageBoxW(m_windowHandle, L"Could not open the system tray menu.", L"Trab", MB_OK | MB_ICONERROR);
+            return;
+        }
+
+        std::vector<Button> launchButtons;
+        auto launchItems = LaunchProfilesPanel().Children();
+        for (uint32_t index = 0; index < launchItems.Size(); ++index)
+        {
+            auto button = launchItems.GetAt(index).try_as<Button>();
+            if (button)
+            {
+                launchButtons.push_back(button);
+            }
+        }
+
+        bool menuCreated = AppendMenuW(menu, MF_STRING, TrayMenuRestoreCommand, L"Restore") != FALSE;
+        if (menuCreated && !launchButtons.empty())
+        {
+            menuCreated = AppendMenuW(menu, MF_SEPARATOR, 0, nullptr) != FALSE;
+            for (size_t index = 0; menuCreated && index < launchButtons.size(); ++index)
+            {
+                auto label = launchButtons[index].Content().try_as<TextBlock>();
+                auto labelText = label ? label.Text() : hstring{ L"Launch" };
+                menuCreated = AppendMenuW(menu, MF_STRING, TrayMenuLaunchCommandBase + static_cast<UINT>(index), labelText.c_str()) != FALSE;
+            }
+        }
+        if (menuCreated && !launchButtons.empty())
+        {
+            menuCreated = AppendMenuW(menu, MF_SEPARATOR, 0, nullptr) != FALSE;
+        }
+        if (menuCreated)
+        {
+            menuCreated = AppendMenuW(menu, MF_STRING, TrayMenuExitCommand, L"Exit") != FALSE;
+        }
+        if (!menuCreated)
+        {
+            DestroyMenu(menu);
+            MessageBoxW(m_windowHandle, L"Could not open the system tray menu.", L"Trab", MB_OK | MB_ICONERROR);
+            return;
+        }
+
+        POINT cursorPosition{};
+        GetCursorPos(&cursorPosition);
+        SetForegroundWindow(m_windowHandle);
+        auto command = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, cursorPosition.x, cursorPosition.y, 0, m_windowHandle, nullptr);
+        DestroyMenu(menu);
+        PostMessageW(m_windowHandle, WM_NULL, 0, 0);
+
+        if (command == TrayMenuRestoreCommand)
+        {
+            RestoreFromTray();
+        }
+        else if (command >= TrayMenuLaunchCommandBase && command - TrayMenuLaunchCommandBase < launchButtons.size())
+        {
+            LaunchProfile_Click(launchButtons[command - TrayMenuLaunchCommandBase], RoutedEventArgs{});
+        }
+        else if (command == TrayMenuExitCommand)
+        {
+            PostMessageW(m_windowHandle, WM_CLOSE, 0, 0);
+        }
+    }
+
+    LRESULT CALLBACK MainWindow::WindowSubclassProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR subclassId, DWORD_PTR referenceData)
+    {
+        auto self = reinterpret_cast<MainWindow*>(referenceData);
+        if (message == WM_SIZE && wParam == SIZE_MINIMIZED)
+        {
+            if (self->AddTrayIcon())
+            {
+                ShowWindow(window, SW_HIDE);
+            }
+            else
+            {
+                MessageBoxW(window, L"Trab could not add its icon to the system tray. The window will be restored.", L"Trab", MB_OK | MB_ICONERROR);
+                ShowWindow(window, SW_RESTORE);
+            }
+        }
+        else if (message == TrayIconMessage)
+        {
+            if (lParam == WM_LBUTTONUP || lParam == WM_LBUTTONDBLCLK)
+            {
+                self->RestoreFromTray();
+                return 0;
+            }
+            if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU)
+            {
+                self->ShowTrayContextMenu();
+                return 0;
+            }
+        }
+        else if (message == WM_CLOSE || message == WM_NCDESTROY)
+        {
+            self->RemoveTrayIcon();
+            if (message == WM_NCDESTROY)
+            {
+                RemoveWindowSubclass(window, WindowSubclassProc, subclassId);
+            }
+        }
+
+        return DefSubclassProc(window, message, wParam, lParam);
     }
 
     void MainWindow::MainPivot_SelectionChanged(IInspectable const&, SelectionChangedEventArgs const&)
