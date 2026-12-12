@@ -66,6 +66,10 @@ namespace
         {
             return L"C:\\Program Files\\Mozilla Firefox\\firefox.exe";
         }
+        if (command == L"gnucash" || command == L"gnucash.exe")
+        {
+            return L"C:\\Program Files (x86)\\gnucash\\bin\\gnucash.exe";
+        }
         if (command == L"bash")
         {
             return L"C:\\Program Files\\Git\\git-bash.exe";
@@ -217,6 +221,39 @@ namespace
             index += 2;
         }
         return std::wstring(to_hstring(decodedPath));
+    }
+
+    struct ProfileIconData
+    {
+        uint32_t iconIndex{ DefaultCommandIconIndex };
+        std::wstring imagePath;
+    };
+
+    ProfileIconData ParseProfileIconSelection(std::string_view line)
+    {
+        constexpr std::string_view ProfilePrefix = "@profile;";
+        if (!line.starts_with(ProfilePrefix))
+        {
+            throw std::runtime_error("Profile icon selection entry is invalid");
+        }
+
+        auto selectionText = line.substr(ProfilePrefix.size());
+        if (selectionText.starts_with("image:"))
+        {
+            return { DefaultCommandIconIndex, DecodeProfileImagePath(selectionText.substr(6)) };
+        }
+        if (selectionText.starts_with("icon:"))
+        {
+            selectionText.remove_prefix(5);
+            uint32_t iconIndex{};
+            auto const [parseEnd, error] = std::from_chars(selectionText.data(), selectionText.data() + selectionText.size(), iconIndex);
+            if (error != std::errc{} || parseEnd != selectionText.data() + selectionText.size() || iconIndex >= CommandIconOptionCount)
+            {
+                throw std::runtime_error("Profile icon selection is invalid");
+            }
+            return { iconIndex, {} };
+        }
+        throw std::runtime_error("Profile icon selection is invalid");
     }
 
     ProfileCommand ParseProfileCommand(std::string const& line)
@@ -734,6 +771,7 @@ namespace winrt::Trab::implementation
 
                 uint32_t profileIconIndex = DefaultCommandIconIndex;
                 std::wstring profileImagePath;
+                bool hasProfileIconSelection = false;
                 std::string commandLine;
                 while (std::getline(input, commandLine))
                 {
@@ -748,10 +786,21 @@ namespace winrt::Trab::implementation
                     {
                         continue;
                     }
+                    if (std::string_view(commandLine).starts_with("@profile;"))
+                    {
+                        auto profileIcon = ParseProfileIconSelection(commandLine);
+                        profileIconIndex = profileIcon.iconIndex;
+                        profileImagePath = std::move(profileIcon.imagePath);
+                        hasProfileIconSelection = true;
+                        continue;
+                    }
 
                     auto profileCommand = ParseProfileCommand(commandLine);
-                    profileIconIndex = profileCommand.iconIndex;
-                    profileImagePath = std::move(profileCommand.imagePath);
+                    if (!hasProfileIconSelection)
+                    {
+                        profileIconIndex = profileCommand.iconIndex;
+                        profileImagePath = std::move(profileCommand.imagePath);
+                    }
                     break;
                 }
                 if (input.bad())
@@ -877,7 +926,16 @@ namespace winrt::Trab::implementation
         auto& description = m_profileDescriptions[profileKey];
         description = TextBox();
         description.PlaceholderText(L"Profile description");
-        AddDescriptionInput(description);
+        auto& profileIcon = m_profileIcons[profileKey];
+        profileIcon = ProfileIconSelection{};
+        profileIcon.iconIndex = DefaultCommandIconIndex;
+        profileIcon.button = Button();
+        profileIcon.button.Width(40);
+        profileIcon.button.Height(32);
+        profileIcon.button.Content(SymbolIcon(CommandIconOptions[profileIcon.iconIndex].symbol));
+        ToolTipService::SetToolTip(profileIcon.button, box_value(hstring{ L"Choose profile icon or image" }));
+        profileIcon.button.Click({ this, &MainWindow::ChooseIcon_Click });
+        AddDescriptionInput(description, profileIcon.button);
 
         auto& commands = m_profileCommands[profileKey];
         commands.clear();
@@ -921,6 +979,7 @@ namespace winrt::Trab::implementation
                 description.Text(to_hstring(line));
             }
 
+            bool hasProfileIconSelection = false;
             while (std::getline(input, line))
             {
                 if (!line.empty() && line.back() == '\r')
@@ -928,7 +987,21 @@ namespace winrt::Trab::implementation
                     line.pop_back();
                 }
 
+                if (std::string_view(line).starts_with("@profile;"))
+                {
+                    auto profileIconData = ParseProfileIconSelection(line);
+                    profileIcon.iconIndex = profileIconData.iconIndex;
+                    profileIcon.imagePath = std::move(profileIconData.imagePath);
+                    hasProfileIconSelection = true;
+                    continue;
+                }
+
                 auto profileCommand = ParseProfileCommand(line);
+                if (!hasProfileIconSelection && commands.empty())
+                {
+                    profileIcon.iconIndex = profileCommand.iconIndex;
+                    profileIcon.imagePath = profileCommand.imagePath;
+                }
                 CommandRow command;
                 command.command.Text(hstring{ profileCommand.command });
                 command.arguments.Text(hstring{ profileCommand.arguments });
@@ -942,6 +1015,20 @@ namespace winrt::Trab::implementation
             if (input.bad())
             {
                 throw std::runtime_error("Could not read the profile file");
+            }
+
+            if (profileIcon.imagePath.empty())
+            {
+                profileIcon.button.Content(SymbolIcon(CommandIconOptions[profileIcon.iconIndex].symbol));
+            }
+            else
+            {
+                Image profileImage;
+                profileImage.Width(24);
+                profileImage.Height(24);
+                profileImage.Stretch(Media::Stretch::Uniform);
+                profileIcon.button.Content(profileImage);
+                DisplayCommandImageAsync(profileImage, profileIcon.imagePath);
             }
         }
         catch (std::exception const& error)
@@ -967,11 +1054,16 @@ namespace winrt::Trab::implementation
         AddCommandRow(commands.back());
     }
 
-    void MainWindow::AddDescriptionInput(TextBox const& description)
+    void MainWindow::AddDescriptionInput(TextBox const& description, Button const& iconButton)
     {
+        StackPanel descriptionRow;
+        descriptionRow.Orientation(Orientation::Horizontal);
+        descriptionRow.Spacing(8);
+        descriptionRow.Margin(Thickness{ 0, 0, 0, 8 });
         description.Width(600);
-        description.Margin(Thickness{ 0, 0, 0, 8 });
-        CommandInputsPanel().Children().Append(description);
+        descriptionRow.Children().Append(description);
+        descriptionRow.Children().Append(iconButton);
+        CommandInputsPanel().Children().Append(descriptionRow);
     }
 
     void MainWindow::AddCommandRow(CommandRow& command)
@@ -1009,23 +1101,6 @@ namespace winrt::Trab::implementation
         }
         row.Children().Append(command.delay);
 
-        command.iconButton = Button();
-        if (command.imagePath.empty())
-        {
-            command.iconButton.Content(SymbolIcon(CommandIconOptions[command.iconIndex].symbol));
-        }
-        else
-        {
-            Image commandImage;
-            commandImage.Width(24);
-            commandImage.Height(24);
-            commandImage.Stretch(Media::Stretch::Uniform);
-            command.iconButton.Content(commandImage);
-            DisplayCommandImageAsync(commandImage, command.imagePath);
-        }
-        command.iconButton.Click({ this, &MainWindow::ChooseCommandIcon_Click });
-        row.Children().Append(command.iconButton);
-
         Button executeButton;
         executeButton.Content(SymbolIcon(Symbol::Play));
         executeButton.Tag(row);
@@ -1041,13 +1116,13 @@ namespace winrt::Trab::implementation
         CommandInputsPanel().Children().Append(row);
     }
 
-    fire_and_forget MainWindow::ChooseCommandIcon_Click(IInspectable const& sender, RoutedEventArgs const&)
+    fire_and_forget MainWindow::ChooseIcon_Click(IInspectable const& sender, RoutedEventArgs const&)
     {
         auto lifetime = get_strong();
         auto iconButton = sender.as<Button>();
 
         ContentDialog dialog;
-        dialog.Title(box_value(hstring{ L"Choose a command icon" }));
+        dialog.Title(box_value(hstring{ L"Choose an icon" }));
         dialog.CloseButtonText(L"Cancel");
         dialog.XamlRoot(MainPivot().XamlRoot());
 
@@ -1067,7 +1142,7 @@ namespace winrt::Trab::implementation
             optionButton.Click([this, dialog, iconButton, index](IInspectable const&, RoutedEventArgs const&)
             {
                 iconButton.Content(SymbolIcon(CommandIconOptions[index].symbol));
-                UpdateCommandIconSelection(iconButton, index, {});
+                UpdateIconSelection(iconButton, index, {});
                 dialog.Hide();
             });
             iconPicker.Items().Append(optionButton);
@@ -1116,7 +1191,7 @@ namespace winrt::Trab::implementation
             commandImage.Stretch(Media::Stretch::Uniform);
             commandImage.Source(bitmap);
             iconButton.Content(commandImage);
-            UpdateCommandIconSelection(iconButton, DefaultCommandIconIndex, std::move(imagePath));
+            UpdateIconSelection(iconButton, DefaultCommandIconIndex, std::move(imagePath));
             dialog.Hide();
         }
         catch (hresult_error const& error)
@@ -1153,20 +1228,18 @@ namespace winrt::Trab::implementation
         }
     }
 
-    void MainWindow::UpdateCommandIconSelection(Button const& iconButton, uint32_t iconIndex, std::wstring imagePath)
+    void MainWindow::UpdateIconSelection(Button const& iconButton, uint32_t iconIndex, std::wstring imagePath)
     {
-        for (auto& profile : m_profileCommands)
+        for (auto& profile : m_profileIcons)
         {
-            for (auto& command : profile.second)
+            if (profile.second.button == iconButton)
             {
-                if (command.iconButton == iconButton)
-                {
-                    command.iconIndex = iconIndex;
-                    command.imagePath = std::move(imagePath);
-                    return;
-                }
+                profile.second.iconIndex = iconIndex;
+                profile.second.imagePath = std::move(imagePath);
+                return;
             }
         }
+
     }
 
     fire_and_forget MainWindow::LaunchProfile_Click(IInspectable const& sender, RoutedEventArgs const&)
@@ -1202,7 +1275,7 @@ namespace winrt::Trab::implementation
                 if (std::all_of(line.begin(), line.end(), [](unsigned char character)
                 {
                     return std::isspace(character) != 0;
-                }))
+                }) || std::string_view(line).starts_with("@profile;"))
                 {
                     continue;
                 }
@@ -1361,6 +1434,16 @@ namespace winrt::Trab::implementation
             }
 
             output << to_string(m_profileDescriptions[profileKey].Text());
+            auto const& profileIcon = m_profileIcons[profileKey];
+            output << "\n@profile;";
+            if (profileIcon.imagePath.empty())
+            {
+                output << "icon:" << profileIcon.iconIndex;
+            }
+            else
+            {
+                output << "image:" << EncodeProfileImagePath(profileIcon.imagePath);
+            }
             auto const& commands = m_profileCommands[profileKey];
             for (auto const& command : commands)
             {
