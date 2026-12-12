@@ -5,10 +5,14 @@
 #endif
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <string_view>
+#include <winrt/Windows.Globalization.NumberFormatting.h>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -48,6 +52,61 @@ namespace
             return L"C:\\Program Files\\Git\\git-bash.exe";
         }
         return command;
+    }
+
+    struct ProfileCommand
+    {
+        std::wstring command;
+        std::wstring arguments;
+        int delayMilliseconds{};
+    };
+
+    ProfileCommand ParseProfileCommand(std::string const& line)
+    {
+        auto firstSeparator = line.find(';');
+        if (firstSeparator == std::string::npos)
+        {
+            return { std::wstring(to_hstring(line)), L"", 0 };
+        }
+
+        auto secondSeparator = line.find(';', firstSeparator + 1);
+        if (secondSeparator == std::string::npos)
+        {
+            throw std::runtime_error("Profile command entries must contain command, arguments, and delay");
+        }
+
+        auto delayText = std::string_view(line).substr(secondSeparator + 1);
+        int delayMilliseconds{};
+        auto const [end, error] = std::from_chars(delayText.data(), delayText.data() + delayText.size(), delayMilliseconds);
+        if (error != std::errc{} || end != delayText.data() + delayText.size() || delayMilliseconds < 0)
+        {
+            throw std::runtime_error("Profile command delay must be a non-negative integer");
+        }
+
+        return {
+            std::wstring(to_hstring(line.substr(0, firstSeparator))),
+            std::wstring(to_hstring(line.substr(firstSeparator + 1, secondSeparator - firstSeparator - 1))),
+            delayMilliseconds
+        };
+    }
+
+    std::wstring BuildPowerShellCommand(ProfileCommand const& command)
+    {
+        if (command.delayMilliseconds < 0)
+        {
+            throw std::invalid_argument("Command delay must be a non-negative integer");
+        }
+
+        auto commandText = L"Start-Process -FilePath " + QuotePowerShellString(ResolveExecutableValue(command.command));
+        if (!command.arguments.empty())
+        {
+            commandText += L" -ArgumentList " + QuotePowerShellString(command.arguments);
+        }
+        if (command.delayMilliseconds > 0)
+        {
+            commandText = L"Start-Sleep -Milliseconds " + std::to_wstring(command.delayMilliseconds) + L"; " + commandText;
+        }
+        return commandText;
     }
 
     std::string EncodePowerShellCommand(std::wstring const& command)
@@ -143,7 +202,7 @@ namespace winrt::Trab::implementation
 
         auto appWindow = AppWindow();
         appWindow.Title(L"Trab - Have a great workday");
-        appWindow.Resize({ 960, 640 });
+        appWindow.Resize({ 420, 640 });
 
         std::vector<wchar_t> executablePathBuffer(32768);
         auto pathLength = GetModuleFileNameW(nullptr, executablePathBuffer.data(), static_cast<DWORD>(executablePathBuffer.size()));
@@ -425,9 +484,11 @@ namespace winrt::Trab::implementation
                     line.pop_back();
                 }
 
-                TextBox command;
-                command.Text(to_hstring(line));
-                command.PlaceholderText(L"Command");
+                auto profileCommand = ParseProfileCommand(line);
+                CommandRow command;
+                command.command.Text(hstring{ profileCommand.command });
+                command.arguments.Text(hstring{ profileCommand.arguments });
+                command.delay.Value(profileCommand.delayMilliseconds);
                 commands.push_back(command);
                 AddCommandRow(command);
             }
@@ -451,8 +512,7 @@ namespace winrt::Trab::implementation
             return;
         }
 
-        TextBox command;
-        command.PlaceholderText(L"Command");
+        CommandRow command;
 
         auto profileName = unbox_value<hstring>(selectedItem.as<ComboBoxItem>().Content());
         m_profileCommands[std::wstring(profileName)].push_back(command);
@@ -466,16 +526,40 @@ namespace winrt::Trab::implementation
         CommandInputsPanel().Children().Append(description);
     }
 
-    void MainWindow::AddCommandRow(TextBox const& command)
+    void MainWindow::AddCommandRow(CommandRow const& command)
     {
         StackPanel row;
         row.Orientation(Orientation::Horizontal);
         row.Spacing(8);
         row.Margin(Thickness{ 0, 0, 0, 8 });
-        row.Tag(command);
+        row.Tag(command.command);
+        row.VerticalAlignment(VerticalAlignment::Center);
 
-        command.Width(600);
-        row.Children().Append(command);
+        command.command.PlaceholderText(L"Command");
+        command.command.Width(260);
+        row.Children().Append(command.command);
+
+        command.arguments.PlaceholderText(L"Arguments");
+        command.arguments.Width(300);
+        row.Children().Append(command.arguments);
+
+        Windows::Globalization::NumberFormatting::DecimalFormatter formatter;
+        formatter.FractionDigits(0);
+        Windows::Globalization::NumberFormatting::IncrementNumberRounder rounder;
+        rounder.Increment(1);
+        rounder.RoundingAlgorithm(Windows::Globalization::NumberFormatting::RoundingAlgorithm::RoundHalfUp);
+        formatter.NumberRounder(rounder);
+        command.delay.NumberFormatter(formatter);
+        command.delay.SpinButtonPlacementMode(NumberBoxSpinButtonPlacementMode::Inline);
+        command.delay.SmallChange(100);
+        command.delay.Minimum(0);
+        command.delay.Maximum(static_cast<double>((std::numeric_limits<int>::max)()));
+        command.delay.Width(120);
+        if (!std::isfinite(command.delay.Value()))
+        {
+            command.delay.Value(0);
+        }
+        row.Children().Append(command.delay);
 
         Button executeButton;
         executeButton.Content(SymbolIcon(Symbol::Play));
@@ -530,12 +614,19 @@ namespace winrt::Trab::implementation
                     continue;
                 }
 
-                auto executableValue = ResolveExecutableValue(std::wstring(to_hstring(line)));
+                auto profileCommand = ParseProfileCommand(line);
+                if (std::all_of(profileCommand.command.begin(), profileCommand.command.end(), [](wchar_t character)
+                {
+                    return std::iswspace(character) != 0;
+                }))
+                {
+                    continue;
+                }
                 if (!batchCommand.empty())
                 {
                     batchCommand += L"; ";
                 }
-                batchCommand += L"Start-Process " + QuotePowerShellString(executableValue);
+                batchCommand += BuildPowerShellCommand(profileCommand);
             }
 
             if (input.bad())
@@ -584,11 +675,14 @@ namespace winrt::Trab::implementation
     {
         auto lifetime = get_strong();
         auto row = sender.as<Button>().Tag().as<StackPanel>();
-        auto command = row.Tag().as<TextBox>();
-        co_await ConfirmAndLaunchCommandAsync(std::wstring(command.Text()));
+        auto command = row.Children().GetAt(0).as<TextBox>();
+        auto arguments = row.Children().GetAt(1).as<TextBox>();
+        auto delay = row.Children().GetAt(2).as<NumberBox>();
+        auto delayMilliseconds = static_cast<int>(std::llround(delay.Value()));
+        co_await ConfirmAndLaunchCommandAsync(std::wstring(command.Text()), std::wstring(arguments.Text()), delayMilliseconds);
     }
 
-    Windows::Foundation::IAsyncOperation<bool> MainWindow::ConfirmAndLaunchCommandAsync(std::wstring commandValue)
+    Windows::Foundation::IAsyncOperation<bool> MainWindow::ConfirmAndLaunchCommandAsync(std::wstring commandValue, std::wstring argumentsValue, int delayMilliseconds)
     {
         auto lifetime = get_strong();
         if (std::all_of(commandValue.begin(), commandValue.end(), [](wchar_t character)
@@ -599,8 +693,7 @@ namespace winrt::Trab::implementation
             co_return true;
         }
 
-        auto executableValue = ResolveExecutableValue(commandValue);
-        auto commandText = L"Start-Process " + QuotePowerShellString(executableValue);
+        auto commandText = BuildPowerShellCommand(ProfileCommand{ std::move(commandValue), std::move(argumentsValue), delayMilliseconds });
 
         StackPanel dialogContent;
         dialogContent.Spacing(8);
@@ -648,7 +741,10 @@ namespace winrt::Trab::implementation
         {
             auto profileName = unbox_value<hstring>(selectedItem.as<ComboBoxItem>().Content());
             auto& commands = m_profileCommands[std::wstring(profileName)];
-            commands.erase(std::remove(commands.begin(), commands.end(), command), commands.end());
+            commands.erase(std::remove_if(commands.begin(), commands.end(), [&command](CommandRow const& row)
+            {
+                return row.command == command;
+            }), commands.end());
         }
 
         uint32_t rowIndex = 0;
@@ -700,8 +796,16 @@ namespace winrt::Trab::implementation
             auto const& commands = m_profileCommands[profileKey];
             for (auto const& command : commands)
             {
-                auto commandValue = std::wstring(command.Text());
-                output << '\n' << to_string(ResolveExecutableValue(commandValue));
+                auto commandValue = std::wstring(command.command.Text());
+                auto argumentsValue = std::wstring(command.arguments.Text());
+                auto delayValue = command.delay.Value();
+                if (!std::isfinite(delayValue) || delayValue < 0)
+                {
+                    throw std::runtime_error("Command delay must be a non-negative integer");
+                }
+                auto delayMilliseconds = static_cast<long long>(std::llround(delayValue));
+                output << '\n' << to_string(ResolveExecutableValue(commandValue))
+                    << ';' << to_string(argumentsValue) << ';' << delayMilliseconds;
             }
 
             if (!output)

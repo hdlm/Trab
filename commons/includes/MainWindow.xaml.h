@@ -25,12 +25,18 @@ namespace winrt::Trab::implementation
         winrt::fire_and_forget ShowMessageAsync(winrt::hstring title, winrt::hstring message);
 
     private:
-        winrt::Windows::Foundation::IAsyncOperation<bool> ConfirmAndLaunchCommandAsync(std::wstring commandValue);
+        winrt::Windows::Foundation::IAsyncOperation<bool> ConfirmAndLaunchCommandAsync(std::wstring commandValue, std::wstring argumentsValue, int delayMilliseconds);
         void RefreshLaunchProfiles();
         void AddDescriptionInput(Microsoft::UI::Xaml::Controls::TextBox const& description);
-        void AddCommandRow(Microsoft::UI::Xaml::Controls::TextBox const& command);
+        struct CommandRow
+        {
+            Microsoft::UI::Xaml::Controls::TextBox command;
+            Microsoft::UI::Xaml::Controls::TextBox arguments;
+            Microsoft::UI::Xaml::Controls::NumberBox delay;
+        };
+        void AddCommandRow(CommandRow const& command);
         std::map<std::wstring, Microsoft::UI::Xaml::Controls::TextBox> m_profileDescriptions;
-        std::map<std::wstring, std::vector<Microsoft::UI::Xaml::Controls::TextBox>> m_profileCommands;
+        std::map<std::wstring, std::vector<CommandRow>> m_profileCommands;
         uint32_t m_nextProfileNumber{ 1 };
     };
 }

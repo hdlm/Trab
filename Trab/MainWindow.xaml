@@ -78,7 +78,10 @@
                             Click="AddCommandButton_Click"
                             Visibility="Collapsed" />
                     </StackPanel>
-                    <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer
+                        Grid.Row="3"
+                        HorizontalScrollBarVisibility="Auto"
+                        VerticalScrollBarVisibility="Auto">
                         <StackPanel x:Name="CommandInputsPanel" />
                     </ScrollViewer>
                     <Button
