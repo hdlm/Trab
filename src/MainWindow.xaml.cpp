@@ -610,13 +610,17 @@ namespace winrt::Trab::implementation
             for (size_t index = 0; menuCreated && index < launchButtons.size(); ++index)
             {
                 hstring labelText;
-                auto cardContent = launchButtons[index].Content().try_as<StackPanel>();
-                if (cardContent && cardContent.Children().Size() > 1)
+                auto cardContent = launchButtons[index].Content().try_as<Grid>();
+                if (cardContent)
                 {
-                    auto description = cardContent.Children().GetAt(1).try_as<TextBlock>();
-                    if (description)
+                    for (auto const& child : cardContent.Children())
                     {
-                        labelText = description.Text();
+                        auto description = child.try_as<TextBlock>();
+                        if (description)
+                        {
+                            labelText = description.Text();
+                            break;
+                        }
                     }
                 }
                 if (labelText.empty())
