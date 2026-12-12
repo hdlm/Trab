@@ -377,9 +377,17 @@ namespace
 
 namespace winrt::Trab::implementation
 {
+    void MainWindow::ThemeToggle_Toggled(IInspectable const&, RoutedEventArgs const&)
+    {
+        auto isDarkMode = ThemeToggle().IsOn();
+        ThemeModeHeader().Text(isDarkMode ? L"Dark mode" : L"Light mode");
+        RootGrid().RequestedTheme(isDarkMode ? ElementTheme::Dark : ElementTheme::Light);
+    }
+
     void MainWindow::InitializeComponent()
     {
         MainWindowT::InitializeComponent();
+        RootGrid().RequestedTheme(ElementTheme::Light);
 
         auto appWindow = AppWindow();
         appWindow.Title(L"Trab - Have a great workday");
@@ -665,13 +673,6 @@ namespace winrt::Trab::implementation
         }
     }
 
-    void MainWindow::LaunchRefreshContainer_RefreshRequested(IInspectable const&, RefreshRequestedEventArgs const& args)
-    {
-        auto deferral = args.GetDeferral();
-        RefreshLaunchProfiles();
-        deferral.Complete();
-    }
-
     void MainWindow::RefreshLaunchProfiles()
     {
         LaunchProfilesPanel().Children().Clear();
@@ -774,10 +775,16 @@ namespace winrt::Trab::implementation
                 profileText.TextWrapping(TextWrapping::Wrap);
                 profileText.TextAlignment(TextAlignment::Center);
 
-                StackPanel cardContent;
-                cardContent.Orientation(Orientation::Vertical);
-                cardContent.Spacing(8);
+                Grid cardContent;
+                cardContent.ColumnSpacing(6);
+                cardContent.RowSpacing(9);
                 cardContent.HorizontalAlignment(HorizontalAlignment::Center);
+                RowDefinition iconRow;
+                iconRow.Height(GridLength{ 1, GridUnitType::Auto });
+                cardContent.RowDefinitions().Append(iconRow);
+                RowDefinition descriptionRow;
+                descriptionRow.Height(GridLength{ 1, GridUnitType::Auto });
+                cardContent.RowDefinitions().Append(descriptionRow);
                 if (profileImagePath.empty())
                 {
                     SymbolIcon profileIcon(CommandIconOptions[profileIconIndex].symbol);
@@ -787,6 +794,7 @@ namespace winrt::Trab::implementation
                     profileIconView.Width(72);
                     profileIconView.Height(72);
                     profileIconView.Child(profileIcon);
+                    Grid::SetRow(profileIconView, 0);
                     cardContent.Children().Append(profileIconView);
                 }
                 else
@@ -795,9 +803,11 @@ namespace winrt::Trab::implementation
                     profileImage.Width(72);
                     profileImage.Height(72);
                     profileImage.Stretch(Media::Stretch::Uniform);
+                    Grid::SetRow(profileImage, 0);
                     cardContent.Children().Append(profileImage);
                     DisplayCommandImageAsync(profileImage, std::move(profileImagePath));
                 }
+                Grid::SetRow(profileText, 1);
                 cardContent.Children().Append(profileText);
 
                 Button profileButton;
@@ -813,11 +823,13 @@ namespace winrt::Trab::implementation
                 if (profileIndex % 2 == 0)
                 {
                     profileRow = Grid();
+                    profileRow.ColumnSpacing(6);
+                    profileRow.HorizontalAlignment(HorizontalAlignment::Left);
                     ColumnDefinition firstColumn;
-                    firstColumn.Width(GridLength{ 1, GridUnitType::Star });
+                    firstColumn.Width(GridLength{ 168, GridUnitType::Pixel });
                     profileRow.ColumnDefinitions().Append(firstColumn);
                     ColumnDefinition secondColumn;
-                    secondColumn.Width(GridLength{ 1, GridUnitType::Star });
+                    secondColumn.Width(GridLength{ 168, GridUnitType::Pixel });
                     profileRow.ColumnDefinitions().Append(secondColumn);
                     LaunchProfilesPanel().Children().Append(profileRow);
                 }

@@ -17,7 +17,7 @@ namespace winrt::Trab::implementation
 
         void InitializeComponent();
         void MainPivot_SelectionChanged(winrt::Windows::Foundation::IInspectable const& sender, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const& args);
-        void LaunchRefreshContainer_RefreshRequested(winrt::Windows::Foundation::IInspectable const& sender, Microsoft::UI::Xaml::Controls::RefreshRequestedEventArgs const& args);
+        void ThemeToggle_Toggled(winrt::Windows::Foundation::IInspectable const& sender, Microsoft::UI::Xaml::RoutedEventArgs const& args);
         void NewProfileButton_Click(winrt::Windows::Foundation::IInspectable const& sender, Microsoft::UI::Xaml::RoutedEventArgs const& args);
         void ProfileComboBox_SelectionChanged(winrt::Windows::Foundation::IInspectable const& sender, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const& args);
         void AddCommandButton_Click(winrt::Windows::Foundation::IInspectable const& sender, Microsoft::UI::Xaml::RoutedEventArgs const& args);

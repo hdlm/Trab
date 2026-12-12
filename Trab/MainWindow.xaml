@@ -12,8 +12,8 @@
         <MicaBackdrop />
     </Window.SystemBackdrop>
 
-    <Grid>
-        <Pivot x:Name="MainPivot" Margin="16,8,16,16" SelectionChanged="MainPivot_SelectionChanged">
+    <Grid x:Name="RootGrid">
+        <Pivot x:Name="MainPivot" Margin="16,8,0,16" SelectionChanged="MainPivot_SelectionChanged">
             <PivotItem Header="Launch">
                 <Grid Padding="0,12,0,0">
                     <Grid.RowDefinitions>
@@ -21,23 +21,35 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <TextBlock
-                        Grid.Row="0"
-                        Text="Launch"
-                        Style="{ThemeResource SubtitleTextBlockStyle}" />
+                    <Grid Grid.Row="0" VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock
+                            Text="Launch"
+                            VerticalAlignment="Center"
+                            Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        <ToggleSwitch
+                            x:Name="ThemeToggle"
+                            Grid.Column="1"
+                            HorizontalAlignment="Right"
+                            IsOn="False"
+                            Toggled="ThemeToggle_Toggled">
+                            <ToggleSwitch.Header>
+                                <TextBlock x:Name="ThemeModeHeader" Text="Light mode" />
+                            </ToggleSwitch.Header>
+                        </ToggleSwitch>
+                    </Grid>
                     <Border
                         Grid.Row="1"
                         Height="1"
                         Margin="0,8"
                         Background="Gray" />
-                    <RefreshContainer
+                    <StackPanel
+                        x:Name="LaunchProfilesPanel"
                         Grid.Row="2"
-                        x:Name="LaunchRefreshContainer"
-                        RefreshRequested="LaunchRefreshContainer_RefreshRequested">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <StackPanel x:Name="LaunchProfilesPanel" Spacing="12" />
-                        </ScrollViewer>
-                    </RefreshContainer>
+                        Spacing="12" />
                 </Grid>
             </PivotItem>
             <PivotItem Header="Customize">
