@@ -2,6 +2,7 @@
 
 #include "MainWindow.g.h"
 
+#include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 #include <windows.h>
 #include <commctrl.h>
 #include <map>
@@ -36,6 +37,10 @@ namespace winrt::Trab::implementation
         void RefreshLaunchProfiles();
         void AddDescriptionInput(Microsoft::UI::Xaml::Controls::TextBox const& description);
         winrt::fire_and_forget ChooseCommandIcon_Click(winrt::Windows::Foundation::IInspectable const& sender, Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        winrt::fire_and_forget ChooseCommandImageAsync(Microsoft::UI::Xaml::Controls::Button iconButton, Microsoft::UI::Xaml::Controls::ContentDialog dialog);
+        winrt::Windows::Foundation::IAsyncOperation<Microsoft::UI::Xaml::Media::Imaging::BitmapImage> LoadImageBitmapAsync(std::wstring path);
+        winrt::fire_and_forget DisplayCommandImageAsync(Microsoft::UI::Xaml::Controls::Image image, std::wstring path);
+        void UpdateCommandIconSelection(Microsoft::UI::Xaml::Controls::Button const& iconButton, uint32_t iconIndex, std::wstring imagePath);
         struct CommandRow
         {
             Microsoft::UI::Xaml::Controls::TextBox command;
@@ -43,6 +48,7 @@ namespace winrt::Trab::implementation
             Microsoft::UI::Xaml::Controls::NumberBox delay;
             Microsoft::UI::Xaml::Controls::Button iconButton;
             uint32_t iconIndex{};
+            std::wstring imagePath;
         };
         void AddCommandRow(CommandRow& command);
         std::map<std::wstring, Microsoft::UI::Xaml::Controls::TextBox> m_profileDescriptions;
