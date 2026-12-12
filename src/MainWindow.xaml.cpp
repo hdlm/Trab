@@ -468,13 +468,23 @@ namespace winrt::Trab::implementation
         }
 
         std::vector<Button> launchButtons;
-        auto launchItems = LaunchProfilesPanel().Children();
-        for (uint32_t index = 0; index < launchItems.Size(); ++index)
+        auto launchRows = LaunchProfilesPanel().Children();
+        for (uint32_t rowIndex = 0; rowIndex < launchRows.Size(); ++rowIndex)
         {
-            auto button = launchItems.GetAt(index).try_as<Button>();
-            if (button)
+            auto row = launchRows.GetAt(rowIndex).try_as<Grid>();
+            if (!row)
             {
-                launchButtons.push_back(button);
+                continue;
+            }
+
+            auto rowItems = row.Children();
+            for (uint32_t columnIndex = 0; columnIndex < rowItems.Size(); ++columnIndex)
+            {
+                auto button = rowItems.GetAt(columnIndex).try_as<Button>();
+                if (button)
+                {
+                    launchButtons.push_back(button);
+                }
             }
         }
 
@@ -484,8 +494,11 @@ namespace winrt::Trab::implementation
             menuCreated = AppendMenuW(menu, MF_SEPARATOR, 0, nullptr) != FALSE;
             for (size_t index = 0; menuCreated && index < launchButtons.size(); ++index)
             {
-                auto label = launchButtons[index].Content().try_as<TextBlock>();
-                auto labelText = label ? label.Text() : hstring{ L"Launch" };
+                auto labelText = launchButtons[index].Name();
+                if (labelText.empty())
+                {
+                    labelText = L"Launch";
+                }
                 menuCreated = AppendMenuW(menu, MF_STRING, TrayMenuLaunchCommandBase + static_cast<UINT>(index), labelText.c_str()) != FALSE;
             }
         }
@@ -618,6 +631,8 @@ namespace winrt::Trab::implementation
             }
             std::sort(profileFiles.begin(), profileFiles.end());
 
+            uint32_t profileIndex = 0;
+            Grid profileRow;
             for (auto const& profileFile : profileFiles)
             {
                 std::ifstream input(profileFile);
@@ -637,6 +652,30 @@ namespace winrt::Trab::implementation
                     throw std::runtime_error("Could not read a profile file");
                 }
 
+                uint32_t profileIconIndex = DefaultCommandIconIndex;
+                std::string commandLine;
+                while (std::getline(input, commandLine))
+                {
+                    if (!commandLine.empty() && commandLine.back() == '\r')
+                    {
+                        commandLine.pop_back();
+                    }
+                    if (std::all_of(commandLine.begin(), commandLine.end(), [](unsigned char character)
+                    {
+                        return std::isspace(character) != 0;
+                    }))
+                    {
+                        continue;
+                    }
+
+                    profileIconIndex = ParseProfileCommand(commandLine).iconIndex;
+                    break;
+                }
+                if (input.bad())
+                {
+                    throw std::runtime_error("Could not read a profile file");
+                }
+
                 auto profileName = profileFile.stem().wstring();
                 if (profileName.starts_with(L"Profile") && profileName.size() > 7 &&
                     std::all_of(profileName.begin() + 7, profileName.end(), [](wchar_t character)
@@ -647,25 +686,50 @@ namespace winrt::Trab::implementation
                     profileName = L"Profile " + profileName.substr(7);
                 }
 
-                std::wstring profileDisplayText = profileName;
-                if (!description.empty())
-                {
-                    profileDisplayText += L" - ";
-                    profileDisplayText += std::wstring(to_hstring(description));
-                }
-
                 TextBlock profileText;
-                profileText.Text(hstring{ profileDisplayText });
-                profileText.FontSize(18);
+                profileText.Text(to_hstring(description));
+                profileText.FontSize(16);
                 profileText.TextWrapping(TextWrapping::Wrap);
+                profileText.TextAlignment(TextAlignment::Center);
+
+                StackPanel cardContent;
+                cardContent.Orientation(Orientation::Vertical);
+                cardContent.Spacing(8);
+                cardContent.HorizontalAlignment(HorizontalAlignment::Center);
+                SymbolIcon profileIcon(CommandIconOptions[profileIconIndex].symbol);
+                profileIcon.Width(24);
+                profileIcon.Height(24);
+                Viewbox profileIconView;
+                profileIconView.Width(72);
+                profileIconView.Height(72);
+                profileIconView.Child(profileIcon);
+                cardContent.Children().Append(profileIconView);
+                cardContent.Children().Append(profileText);
 
                 Button profileButton;
-                profileButton.Content(profileText);
+                profileButton.Width(168);
+                profileButton.Height(144);
+                profileButton.Content(cardContent);
                 profileButton.HorizontalAlignment(HorizontalAlignment::Stretch);
-                profileButton.HorizontalContentAlignment(HorizontalAlignment::Left);
+                profileButton.HorizontalContentAlignment(HorizontalAlignment::Center);
+                profileButton.Name(hstring{ profileName });
                 profileButton.Tag(box_value(hstring{ profileFile.wstring() }));
                 profileButton.Click({ this, &MainWindow::LaunchProfile_Click });
-                LaunchProfilesPanel().Children().Append(profileButton);
+
+                if (profileIndex % 2 == 0)
+                {
+                    profileRow = Grid();
+                    ColumnDefinition firstColumn;
+                    firstColumn.Width(GridLength{ 1, GridUnitType::Star });
+                    profileRow.ColumnDefinitions().Append(firstColumn);
+                    ColumnDefinition secondColumn;
+                    secondColumn.Width(GridLength{ 1, GridUnitType::Star });
+                    profileRow.ColumnDefinitions().Append(secondColumn);
+                    LaunchProfilesPanel().Children().Append(profileRow);
+                }
+                Grid::SetColumn(profileButton, profileIndex % 2);
+                profileRow.Children().Append(profileButton);
+                ++profileIndex;
             }
 
             if (profileFiles.empty())
