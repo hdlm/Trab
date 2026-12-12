@@ -1,0 +1,736 @@
+#include "pch.h"
+#include "MainWindow.xaml.h"
+#if __has_include("MainWindow.g.cpp")
+#include "MainWindow.g.cpp"
+#endif
+
+#include <algorithm>
+#include <cwctype>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <system_error>
+#include <utility>
+
+using namespace winrt;
+using namespace Microsoft::UI::Windowing;
+using namespace Microsoft::UI::Xaml;
+using namespace Microsoft::UI::Xaml::Controls;
+
+namespace
+{
+    constexpr wchar_t ProfileDirectoryName[] = L"profiles";
+
+    std::wstring QuotePowerShellString(std::wstring const& value)
+    {
+        std::wstring quoted = L"'";
+        for (auto character : value)
+        {
+            quoted.push_back(character);
+            if (character == L'\'')
+            {
+                quoted.push_back(L'\'');
+            }
+        }
+        quoted.push_back(L'\'');
+        return quoted;
+    }
+
+    std::wstring ResolveExecutableValue(std::wstring const& command)
+    {
+        if (command == L"firefox" || command == L"firefox.exe")
+        {
+            return L"C:\\Program Files\\Mozilla Firefox\\firefox.exe";
+        }
+        if (command == L"bash")
+        {
+            return L"C:\\Program Files\\Git\\git-bash.exe";
+        }
+        return command;
+    }
+
+    std::string EncodePowerShellCommand(std::wstring const& command)
+    {
+        std::string utf16Bytes;
+        utf16Bytes.reserve(command.size() * sizeof(wchar_t));
+        for (auto character : command)
+        {
+            auto value = static_cast<uint16_t>(character);
+            utf16Bytes.push_back(static_cast<char>(value & 0xFF));
+            utf16Bytes.push_back(static_cast<char>((value >> 8) & 0xFF));
+        }
+
+        constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string encoded;
+        encoded.reserve(((utf16Bytes.size() + 2) / 3) * 4);
+        for (size_t index = 0; index < utf16Bytes.size(); index += 3)
+        {
+            auto remaining = utf16Bytes.size() - index;
+            auto first = static_cast<uint8_t>(utf16Bytes[index]);
+            auto second = remaining > 1 ? static_cast<uint8_t>(utf16Bytes[index + 1]) : 0;
+            auto third = remaining > 2 ? static_cast<uint8_t>(utf16Bytes[index + 2]) : 0;
+            auto block = (static_cast<uint32_t>(first) << 16) |
+                (static_cast<uint32_t>(second) << 8) | static_cast<uint32_t>(third);
+
+            encoded.push_back(alphabet[(block >> 18) & 0x3F]);
+            encoded.push_back(alphabet[(block >> 12) & 0x3F]);
+            encoded.push_back(remaining > 1 ? alphabet[(block >> 6) & 0x3F] : '=');
+            encoded.push_back(remaining > 2 ? alphabet[block & 0x3F] : '=');
+        }
+        return encoded;
+    }
+
+    void LaunchPowerShellCommand(std::wstring const& command)
+    {
+        std::vector<std::filesystem::path> executableCandidates;
+        auto addInstallPath = [&executableCandidates](wchar_t const* variableName, bool isLocalAppData)
+        {
+            std::vector<wchar_t> basePath(32768);
+            auto pathLength = GetEnvironmentVariableW(variableName, basePath.data(), static_cast<DWORD>(basePath.size()));
+            if (pathLength == 0 || pathLength >= basePath.size())
+            {
+                return;
+            }
+
+            auto candidate = std::filesystem::path(std::wstring(basePath.data(), pathLength));
+            if (isLocalAppData)
+            {
+                candidate /= L"Programs";
+            }
+            candidate /= L"PowerShell";
+            candidate /= L"7";
+            candidate /= L"pwsh.exe";
+            executableCandidates.push_back(std::move(candidate));
+        };
+
+        addInstallPath(L"ProgramW6432", false);
+        addInstallPath(L"ProgramFiles", false);
+        addInstallPath(L"LOCALAPPDATA", true);
+
+        auto executable = std::find_if(executableCandidates.begin(), executableCandidates.end(), [](std::filesystem::path const& candidate)
+        {
+            return std::filesystem::is_regular_file(candidate);
+        });
+        if (executable == executableCandidates.end())
+        {
+            throw std::system_error(ERROR_FILE_NOT_FOUND, std::system_category(), "PowerShell 7 (pwsh.exe) was not found in the standard installation locations");
+        }
+
+        auto executablePath = executable->wstring();
+        auto encodedCommand = EncodePowerShellCommand(command);
+        std::wstring commandLine = L"\"" + executablePath + L"\" -NoProfile -NoLogo -NoExit -EncodedCommand ";
+        commandLine.append(encodedCommand.begin(), encodedCommand.end());
+
+        STARTUPINFOW startupInfo{};
+        startupInfo.cb = sizeof(startupInfo);
+        PROCESS_INFORMATION processInfo{};
+        if (!CreateProcessW(executablePath.c_str(), commandLine.data(), nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr, nullptr, &startupInfo, &processInfo))
+        {
+            throw std::system_error(GetLastError(), std::system_category(), "Could not launch PowerShell 7");
+        }
+
+        CloseHandle(processInfo.hThread);
+        CloseHandle(processInfo.hProcess);
+    }
+}
+
+namespace winrt::Trab::implementation
+{
+    void MainWindow::InitializeComponent()
+    {
+        MainWindowT::InitializeComponent();
+
+        auto appWindow = AppWindow();
+        appWindow.Title(L"Trab - Have a great workday");
+        appWindow.Resize({ 960, 640 });
+
+        std::vector<wchar_t> executablePathBuffer(32768);
+        auto pathLength = GetModuleFileNameW(nullptr, executablePathBuffer.data(), static_cast<DWORD>(executablePathBuffer.size()));
+        if (pathLength == 0 || pathLength >= executablePathBuffer.size())
+        {
+            ShowMessageAsync(L"Profile loading failed", L"Could not determine the application directory.");
+            return;
+        }
+
+        auto executablePath = std::filesystem::path(std::wstring(executablePathBuffer.data(), pathLength));
+        auto targetDirectory = executablePath.parent_path() / ProfileDirectoryName;
+        try
+        {
+            if (!std::filesystem::exists(targetDirectory))
+            {
+                RefreshLaunchProfiles();
+                return;
+            }
+
+            std::vector<std::filesystem::path> profileFiles;
+            for (auto const& entry : std::filesystem::directory_iterator(targetDirectory))
+            {
+                auto extension = entry.path().extension().wstring();
+                std::transform(extension.begin(), extension.end(), extension.begin(), [](wchar_t character)
+                {
+                    return static_cast<wchar_t>(std::towlower(character));
+                });
+                if (entry.is_regular_file() && extension == L".txt")
+                {
+                    profileFiles.push_back(entry.path());
+                }
+            }
+            std::sort(profileFiles.begin(), profileFiles.end());
+
+            for (auto const& profileFile : profileFiles)
+            {
+                auto fileStem = profileFile.stem().wstring();
+                auto profileName = fileStem;
+                if (fileStem.starts_with(L"Profile") && fileStem.size() > 7 &&
+                    std::all_of(fileStem.begin() + 7, fileStem.end(), [](wchar_t character)
+                    {
+                        return character >= L'0' && character <= L'9';
+                    }))
+                {
+                    profileName = L"Profile " + fileStem.substr(7);
+                }
+
+                ComboBoxItem profileItem;
+                profileItem.Content(box_value(hstring{ profileName }));
+                ProfileComboBox().Items().Append(profileItem);
+
+                if (profileName.starts_with(L"Profile "))
+                {
+                    auto numberText = profileName.substr(8);
+                    if (!numberText.empty() && std::all_of(numberText.begin(), numberText.end(), [](wchar_t character)
+                    {
+                        return character >= L'0' && character <= L'9';
+                    }))
+                    {
+                        uint32_t number = 0;
+                        bool numberFits = true;
+                        for (auto digitCharacter : numberText)
+                        {
+                            auto digit = static_cast<uint32_t>(digitCharacter - L'0');
+                            if (number > ((std::numeric_limits<uint32_t>::max)() - digit) / 10)
+                            {
+                                numberFits = false;
+                                break;
+                            }
+                            number = number * 10 + digit;
+                        }
+
+                        if (numberFits && number < (std::numeric_limits<uint32_t>::max)())
+                        {
+                            m_nextProfileNumber = (std::max)(m_nextProfileNumber, number + 1);
+                        }
+                    }
+                }
+            }
+        }
+        catch (std::filesystem::filesystem_error const& error)
+        {
+            ShowMessageAsync(L"Profile loading failed", to_hstring(error.what()));
+        }
+
+        RefreshLaunchProfiles();
+    }
+
+    void MainWindow::MainPivot_SelectionChanged(IInspectable const&, SelectionChangedEventArgs const&)
+    {
+        if (MainPivot().SelectedIndex() == 0)
+        {
+            RefreshLaunchProfiles();
+        }
+    }
+
+    void MainWindow::LaunchRefreshContainer_RefreshRequested(IInspectable const&, RefreshRequestedEventArgs const& args)
+    {
+        auto deferral = args.GetDeferral();
+        RefreshLaunchProfiles();
+        deferral.Complete();
+    }
+
+    void MainWindow::RefreshLaunchProfiles()
+    {
+        LaunchProfilesPanel().Children().Clear();
+
+        try
+        {
+            std::vector<wchar_t> executablePathBuffer(32768);
+            auto pathLength = GetModuleFileNameW(nullptr, executablePathBuffer.data(), static_cast<DWORD>(executablePathBuffer.size()));
+            if (pathLength == 0 || pathLength >= executablePathBuffer.size())
+            {
+                throw std::system_error(GetLastError(), std::system_category(), "Could not determine the application directory");
+            }
+
+            auto executablePath = std::filesystem::path(std::wstring(executablePathBuffer.data(), pathLength));
+            auto targetDirectory = executablePath.parent_path() / ProfileDirectoryName;
+            if (!std::filesystem::exists(targetDirectory))
+            {
+                TextBlock emptyMessage;
+                emptyMessage.Text(L"No profiles found.");
+                LaunchProfilesPanel().Children().Append(emptyMessage);
+                return;
+            }
+
+            std::vector<std::filesystem::path> profileFiles;
+            for (auto const& entry : std::filesystem::directory_iterator(targetDirectory))
+            {
+                auto extension = entry.path().extension().wstring();
+                std::transform(extension.begin(), extension.end(), extension.begin(), [](wchar_t character)
+                {
+                    return static_cast<wchar_t>(std::towlower(character));
+                });
+                if (entry.is_regular_file() && extension == L".txt")
+                {
+                    profileFiles.push_back(entry.path());
+                }
+            }
+            std::sort(profileFiles.begin(), profileFiles.end());
+
+            for (auto const& profileFile : profileFiles)
+            {
+                std::ifstream input(profileFile);
+                if (!input)
+                {
+                    throw std::runtime_error("Could not open a profile file for reading");
+                }
+
+                std::string description;
+                std::getline(input, description);
+                if (!description.empty() && description.back() == '\r')
+                {
+                    description.pop_back();
+                }
+                if (input.bad())
+                {
+                    throw std::runtime_error("Could not read a profile file");
+                }
+
+                auto profileName = profileFile.stem().wstring();
+                if (profileName.starts_with(L"Profile") && profileName.size() > 7 &&
+                    std::all_of(profileName.begin() + 7, profileName.end(), [](wchar_t character)
+                    {
+                        return character >= L'0' && character <= L'9';
+                    }))
+                {
+                    profileName = L"Profile " + profileName.substr(7);
+                }
+
+                std::wstring profileDisplayText = profileName;
+                if (!description.empty())
+                {
+                    profileDisplayText += L" - ";
+                    profileDisplayText += std::wstring(to_hstring(description));
+                }
+
+                TextBlock profileText;
+                profileText.Text(hstring{ profileDisplayText });
+                profileText.FontSize(18);
+                profileText.TextWrapping(TextWrapping::Wrap);
+
+                Button profileButton;
+                profileButton.Content(profileText);
+                profileButton.HorizontalAlignment(HorizontalAlignment::Stretch);
+                profileButton.HorizontalContentAlignment(HorizontalAlignment::Left);
+                profileButton.Tag(box_value(hstring{ profileFile.wstring() }));
+                profileButton.Click({ this, &MainWindow::LaunchProfile_Click });
+                LaunchProfilesPanel().Children().Append(profileButton);
+            }
+
+            if (profileFiles.empty())
+            {
+                TextBlock emptyMessage;
+                emptyMessage.Text(L"No profiles found.");
+                LaunchProfilesPanel().Children().Append(emptyMessage);
+            }
+        }
+        catch (std::exception const& error)
+        {
+            ShowMessageAsync(L"Profile list refresh failed", to_hstring(error.what()));
+        }
+    }
+
+    void MainWindow::NewProfileButton_Click(IInspectable const&, RoutedEventArgs const&)
+    {
+        auto profileName = L"Profile " + std::to_wstring(m_nextProfileNumber++);
+        ComboBoxItem profileItem;
+        profileItem.Content(box_value(hstring{ profileName }));
+        ProfileComboBox().Items().Append(profileItem);
+        ProfileComboBox().SelectedItem(profileItem);
+    }
+
+    void MainWindow::ProfileComboBox_SelectionChanged(IInspectable const&, SelectionChangedEventArgs const&)
+    {
+        CommandInputsPanel().Children().Clear();
+        auto selectedItem = ProfileComboBox().SelectedItem();
+        auto hasSelection = static_cast<bool>(selectedItem);
+        AddCommandButton().Visibility(hasSelection ? Visibility::Visible : Visibility::Collapsed);
+
+        if (!hasSelection)
+        {
+            return;
+        }
+
+        auto profileName = unbox_value<hstring>(selectedItem.as<ComboBoxItem>().Content());
+        auto profileKey = std::wstring(profileName);
+        auto& description = m_profileDescriptions[profileKey];
+        description = TextBox();
+        description.PlaceholderText(L"Profile description");
+        AddDescriptionInput(description);
+
+        auto& commands = m_profileCommands[profileKey];
+        commands.clear();
+
+        auto fileName = profileKey;
+        fileName.erase(std::remove(fileName.begin(), fileName.end(), L' '), fileName.end());
+
+        try
+        {
+            std::vector<wchar_t> executablePathBuffer(32768);
+            auto pathLength = GetModuleFileNameW(nullptr, executablePathBuffer.data(), static_cast<DWORD>(executablePathBuffer.size()));
+            if (pathLength == 0)
+            {
+                throw std::system_error(GetLastError(), std::system_category(), "Could not determine the application directory");
+            }
+            if (pathLength >= executablePathBuffer.size())
+            {
+                throw std::runtime_error("The application path is too long");
+            }
+
+            auto executablePath = std::filesystem::path(std::wstring(executablePathBuffer.data(), pathLength));
+            auto targetPath = executablePath.parent_path() / ProfileDirectoryName / (fileName + L".txt");
+            if (!std::filesystem::exists(targetPath))
+            {
+                return;
+            }
+
+            std::ifstream input(targetPath);
+            if (!input)
+            {
+                throw std::runtime_error("Could not open the profile file for reading");
+            }
+
+            std::string line;
+            if (std::getline(input, line))
+            {
+                if (!line.empty() && line.back() == '\r')
+                {
+                    line.pop_back();
+                }
+                description.Text(to_hstring(line));
+            }
+
+            while (std::getline(input, line))
+            {
+                if (!line.empty() && line.back() == '\r')
+                {
+                    line.pop_back();
+                }
+
+                TextBox command;
+                command.Text(to_hstring(line));
+                command.PlaceholderText(L"Command");
+                commands.push_back(command);
+                AddCommandRow(command);
+            }
+
+            if (input.bad())
+            {
+                throw std::runtime_error("Could not read the profile file");
+            }
+        }
+        catch (std::exception const& error)
+        {
+            ShowMessageAsync(L"Profile loading failed", to_hstring(error.what()));
+        }
+    }
+
+    void MainWindow::AddCommandButton_Click(IInspectable const&, RoutedEventArgs const&)
+    {
+        auto selectedItem = ProfileComboBox().SelectedItem();
+        if (!selectedItem)
+        {
+            return;
+        }
+
+        TextBox command;
+        command.PlaceholderText(L"Command");
+
+        auto profileName = unbox_value<hstring>(selectedItem.as<ComboBoxItem>().Content());
+        m_profileCommands[std::wstring(profileName)].push_back(command);
+        AddCommandRow(command);
+    }
+
+    void MainWindow::AddDescriptionInput(TextBox const& description)
+    {
+        description.Width(600);
+        description.Margin(Thickness{ 0, 0, 0, 8 });
+        CommandInputsPanel().Children().Append(description);
+    }
+
+    void MainWindow::AddCommandRow(TextBox const& command)
+    {
+        StackPanel row;
+        row.Orientation(Orientation::Horizontal);
+        row.Spacing(8);
+        row.Margin(Thickness{ 0, 0, 0, 8 });
+        row.Tag(command);
+
+        command.Width(600);
+        row.Children().Append(command);
+
+        Button executeButton;
+        executeButton.Content(SymbolIcon(Symbol::Play));
+        executeButton.Tag(row);
+        executeButton.Click({ this, &MainWindow::ExecuteCommand_Click });
+        row.Children().Append(executeButton);
+
+        Button removeButton;
+        removeButton.Content(SymbolIcon(Symbol::Remove));
+        removeButton.Tag(row);
+        removeButton.Click({ this, &MainWindow::RemoveCommand_Click });
+        row.Children().Append(removeButton);
+
+        CommandInputsPanel().Children().Append(row);
+    }
+
+    fire_and_forget MainWindow::LaunchProfile_Click(IInspectable const& sender, RoutedEventArgs const&)
+    {
+        auto lifetime = get_strong();
+        auto profilePath = std::filesystem::path(std::wstring(unbox_value<hstring>(sender.as<Button>().Tag())));
+
+        try
+        {
+            std::ifstream input(profilePath);
+            if (!input)
+            {
+                throw std::runtime_error("Could not open the selected profile file");
+            }
+
+            std::string line;
+            if (!std::getline(input, line))
+            {
+                if (input.bad())
+                {
+                    throw std::runtime_error("Could not read the selected profile file");
+                }
+                co_return;
+            }
+
+            std::wstring batchCommand;
+            while (std::getline(input, line))
+            {
+                if (!line.empty() && line.back() == '\\r')
+                {
+                    line.pop_back();
+                }
+                if (std::all_of(line.begin(), line.end(), [](unsigned char character)
+                {
+                    return std::isspace(character) != 0;
+                }))
+                {
+                    continue;
+                }
+
+                auto executableValue = ResolveExecutableValue(std::wstring(to_hstring(line)));
+                if (!batchCommand.empty())
+                {
+                    batchCommand += L"; ";
+                }
+                batchCommand += L"Start-Process " + QuotePowerShellString(executableValue);
+            }
+
+            if (input.bad())
+            {
+                throw std::runtime_error("Could not read the selected profile file");
+            }
+            if (batchCommand.empty())
+            {
+                co_return;
+            }
+
+            StackPanel dialogContent;
+            dialogContent.Spacing(8);
+            TextBlock warning;
+            warning.Text(L"Run all commands in this profile in a new PowerShell window? They will run with this application's permissions.");
+            warning.TextWrapping(TextWrapping::Wrap);
+            dialogContent.Children().Append(warning);
+
+            TextBlock commandPreview;
+            commandPreview.Text(hstring{ batchCommand });
+            commandPreview.TextWrapping(TextWrapping::Wrap);
+            dialogContent.Children().Append(commandPreview);
+
+            ContentDialog confirmation;
+            confirmation.Title(box_value(L"Confirm profile launch"));
+            confirmation.Content(dialogContent);
+            confirmation.PrimaryButtonText(L"Run all");
+            confirmation.CloseButtonText(L"Cancel");
+            confirmation.DefaultButton(ContentDialogButton::Close);
+            confirmation.XamlRoot(sender.as<Button>().XamlRoot());
+
+            if (co_await confirmation.ShowAsync() != ContentDialogResult::Primary)
+            {
+                co_return;
+            }
+
+            LaunchPowerShellCommand(batchCommand);
+        }
+        catch (std::exception const& error)
+        {
+            ShowMessageAsync(L"Profile launch failed", to_hstring(error.what()));
+        }
+    }
+
+    fire_and_forget MainWindow::ExecuteCommand_Click(IInspectable const& sender, RoutedEventArgs const&)
+    {
+        auto lifetime = get_strong();
+        auto row = sender.as<Button>().Tag().as<StackPanel>();
+        auto command = row.Tag().as<TextBox>();
+        co_await ConfirmAndLaunchCommandAsync(std::wstring(command.Text()));
+    }
+
+    Windows::Foundation::IAsyncOperation<bool> MainWindow::ConfirmAndLaunchCommandAsync(std::wstring commandValue)
+    {
+        auto lifetime = get_strong();
+        if (std::all_of(commandValue.begin(), commandValue.end(), [](wchar_t character)
+        {
+            return std::iswspace(character) != 0;
+        }))
+        {
+            co_return true;
+        }
+
+        auto executableValue = ResolveExecutableValue(commandValue);
+        auto commandText = L"Start-Process " + QuotePowerShellString(executableValue);
+
+        StackPanel dialogContent;
+        dialogContent.Spacing(8);
+        TextBlock warning;
+        warning.Text(L"Run this command in a new PowerShell window? It will run with this application's permissions.");
+        warning.TextWrapping(TextWrapping::Wrap);
+        dialogContent.Children().Append(warning);
+
+        TextBlock commandPreview;
+        commandPreview.Text(hstring{ commandText });
+        commandPreview.TextWrapping(TextWrapping::Wrap);
+        dialogContent.Children().Append(commandPreview);
+
+        ContentDialog confirmation;
+        confirmation.Title(box_value(L"Confirm PowerShell command"));
+        confirmation.Content(dialogContent);
+        confirmation.PrimaryButtonText(L"Run");
+        confirmation.CloseButtonText(L"Cancel");
+        confirmation.DefaultButton(ContentDialogButton::Close);
+        confirmation.XamlRoot(ProfileComboBox().XamlRoot());
+
+        if (co_await confirmation.ShowAsync() != ContentDialogResult::Primary)
+        {
+            co_return false;
+        }
+
+        try
+        {
+            LaunchPowerShellCommand(commandText);
+            co_return true;
+        }
+        catch (std::system_error const& error)
+        {
+            ShowMessageAsync(L"PowerShell launch failed", to_hstring(error.what()));
+            co_return false;
+        }
+    }
+
+    void MainWindow::RemoveCommand_Click(IInspectable const& sender, RoutedEventArgs const&)
+    {
+        auto row = sender.as<Button>().Tag().as<StackPanel>();
+        auto command = row.Tag().as<TextBox>();
+        auto selectedItem = ProfileComboBox().SelectedItem();
+        if (selectedItem)
+        {
+            auto profileName = unbox_value<hstring>(selectedItem.as<ComboBoxItem>().Content());
+            auto& commands = m_profileCommands[std::wstring(profileName)];
+            commands.erase(std::remove(commands.begin(), commands.end(), command), commands.end());
+        }
+
+        uint32_t rowIndex = 0;
+        if (CommandInputsPanel().Children().IndexOf(row, rowIndex))
+        {
+            CommandInputsPanel().Children().RemoveAt(rowIndex);
+        }
+    }
+
+    void MainWindow::SaveButton_Click(IInspectable const&, RoutedEventArgs const&)
+    {
+        auto selectedItem = ProfileComboBox().SelectedItem();
+        if (!selectedItem)
+        {
+            ShowMessageAsync(L"Select a profile", L"Choose a profile before saving commands.");
+            return;
+        }
+
+        auto profileName = unbox_value<hstring>(selectedItem.as<ComboBoxItem>().Content());
+        auto profileKey = std::wstring(profileName);
+        auto fileName = profileKey;
+        fileName.erase(std::remove(fileName.begin(), fileName.end(), L' '), fileName.end());
+
+        try
+        {
+            std::vector<wchar_t> executablePathBuffer(32768);
+            auto pathLength = GetModuleFileNameW(nullptr, executablePathBuffer.data(), static_cast<DWORD>(executablePathBuffer.size()));
+            if (pathLength == 0)
+            {
+                throw std::system_error(GetLastError(), std::system_category(), "Could not determine the application directory");
+            }
+            if (pathLength >= executablePathBuffer.size())
+            {
+                throw std::runtime_error("The application path is too long");
+            }
+
+            auto executablePath = std::filesystem::path(std::wstring(executablePathBuffer.data(), pathLength));
+            auto targetDirectory = executablePath.parent_path() / ProfileDirectoryName;
+            std::filesystem::create_directories(targetDirectory);
+            auto targetPath = targetDirectory / (fileName + L".txt");
+
+            std::ofstream output(targetPath, std::ios::binary | std::ios::trunc);
+            if (!output)
+            {
+                throw std::runtime_error("Could not open the profile file for writing");
+            }
+
+            output << to_string(m_profileDescriptions[profileKey].Text());
+            auto const& commands = m_profileCommands[profileKey];
+            for (auto const& command : commands)
+            {
+                auto commandValue = std::wstring(command.Text());
+                output << '\n' << to_string(ResolveExecutableValue(commandValue));
+            }
+
+            if (!output)
+            {
+                throw std::runtime_error("Could not write the profile file");
+            }
+
+            ShowMessageAsync(L"Profile saved", hstring{ L"Commands saved to " + targetPath.wstring() });
+        }
+        catch (std::exception const& error)
+        {
+            ShowMessageAsync(L"Save failed", to_hstring(error.what()));
+        }
+    }
+
+    fire_and_forget MainWindow::ShowMessageAsync(hstring title, hstring message)
+    {
+        ContentDialog dialog;
+        dialog.Title(box_value(title));
+        dialog.Content(box_value(message));
+        dialog.CloseButtonText(L"OK");
+        auto xamlRoot = MainPivot().XamlRoot();
+        if (!xamlRoot)
+        {
+            co_return;
+        }
+
+        dialog.XamlRoot(xamlRoot);
+        co_await dialog.ShowAsync();
+    }
+}
+

@@ -21,32 +21,32 @@
     <Page Include="MainWindow.xaml" />
   </ItemGroup>
   <ItemGroup>
-    <Midl Include="MainWindow.idl">
+    <Midl Include="..\src\MainWindow.idl">
       <Filter>Source Files</Filter>
     </Midl>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="pch.cpp">
+    <ClCompile Include="..\src\pch.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="App.xaml.cpp">
+    <ClCompile Include="..\src\App.xaml.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="MainWindow.xaml.cpp">
+    <ClCompile Include="..\src\MainWindow.xaml.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="pch.h">
+    <ClInclude Include="..\commons\includes\pch.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="App.xaml.h">
+    <ClInclude Include="..\commons\includes\App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="MainWindow.xaml.h">
+    <ClInclude Include="..\commons\includes\MainWindow.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>

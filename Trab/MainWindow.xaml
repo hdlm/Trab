@@ -13,19 +13,81 @@
     </Window.SystemBackdrop>
 
     <Grid>
-        <Pivot x:Name="MainPivot" Margin="16,8,16,16">
+        <Pivot x:Name="MainPivot" Margin="16,8,16,16" SelectionChanged="MainPivot_SelectionChanged">
             <PivotItem Header="Launch">
                 <Grid Padding="0,12,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
                     <TextBlock
+                        Grid.Row="0"
                         Text="Launch"
                         Style="{ThemeResource SubtitleTextBlockStyle}" />
+                    <Border
+                        Grid.Row="1"
+                        Height="1"
+                        Margin="0,8"
+                        Background="Gray" />
+                    <RefreshContainer
+                        Grid.Row="2"
+                        x:Name="LaunchRefreshContainer"
+                        RefreshRequested="LaunchRefreshContainer_RefreshRequested">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="LaunchProfilesPanel" Spacing="12" />
+                        </ScrollViewer>
+                    </RefreshContainer>
                 </Grid>
             </PivotItem>
             <PivotItem Header="Customize">
                 <Grid Padding="0,12,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
                     <TextBlock
+                        Grid.Row="0"
                         Text="Customize"
                         Style="{ThemeResource SubtitleTextBlockStyle}" />
+                    <Border
+                        Grid.Row="1"
+                        Height="1"
+                        Margin="0,8"
+                        Background="Gray" />
+                    <StackPanel
+                        Grid.Row="2"
+                        Margin="0,16,0,8"
+                        Orientation="Horizontal"
+                        Spacing="8">
+                        <Button
+                            x:Name="NewProfileButton"
+                            Content="New Profile"
+                            Click="NewProfileButton_Click" />
+                        <ComboBox
+                            x:Name="ProfileComboBox"
+                            Width="180"
+                            PlaceholderText="Select a profile"
+                            SelectionChanged="ProfileComboBox_SelectionChanged" />
+                        <Button
+                            x:Name="AddCommandButton"
+                            Content="Add command"
+                            Click="AddCommandButton_Click"
+                            Visibility="Collapsed" />
+                    </StackPanel>
+                    <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="CommandInputsPanel" />
+                    </ScrollViewer>
+                    <Button
+                        x:Name="SaveButton"
+                        Grid.Row="4"
+                        HorizontalAlignment="Right"
+                        Margin="0,8,0,0"
+                        Content="Save"
+                        Click="SaveButton_Click" />
                 </Grid>
             </PivotItem>
         </Pivot>
