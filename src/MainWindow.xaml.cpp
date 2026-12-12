@@ -277,6 +277,18 @@ namespace
         return command;
     }
 
+    bool IsPersistentTerminalCommand(std::wstring const& command)
+    {
+        auto executableName = std::filesystem::path(ResolveExecutableValue(command)).filename().wstring();
+        if (executableName.size() >= 4 && CaseInsensitiveEqual{}(std::wstring_view(executableName).substr(executableName.size() - 4), L".exe"))
+        {
+            executableName.resize(executableName.size() - 4);
+        }
+        return CaseInsensitiveEqual{}(executableName, L"debian") ||
+            CaseInsensitiveEqual{}(executableName, L"pwsh") ||
+            CaseInsensitiveEqual{}(executableName, L"cmd");
+    }
+
     struct CommandIconOption
     {
         Symbol symbol;
@@ -558,7 +570,7 @@ namespace
         return encoded;
     }
 
-    void LaunchPowerShellCommand(std::wstring const& command)
+    void LaunchPowerShellCommand(std::wstring const& command, bool keepConsoleOpen)
     {
         std::vector<std::filesystem::path> executableCandidates;
         auto addInstallPath = [&executableCandidates](wchar_t const* variableName, bool isLocalAppData)
@@ -596,7 +608,12 @@ namespace
 
         auto executablePath = executable->wstring();
         auto encodedCommand = EncodePowerShellCommand(command);
-        std::wstring commandLine = L"\"" + executablePath + L"\" -NoProfile -NoLogo -EncodedCommand ";
+        std::wstring commandLine = L"\"" + executablePath + L"\" -NoProfile ";
+        if (keepConsoleOpen)
+        {
+            commandLine += L"-NoExit ";
+        }
+        commandLine += L"-NoLogo -EncodedCommand ";
         commandLine.append(encodedCommand.begin(), encodedCommand.end());
 
         STARTUPINFOW startupInfo{};
@@ -1542,6 +1559,7 @@ namespace winrt::Trab::implementation
             }
 
             std::wstring batchCommand;
+            bool keepConsoleOpen = false;
             while (std::getline(input, line))
             {
                 if (!line.empty() && line.back() == '\\r')
@@ -1564,6 +1582,7 @@ namespace winrt::Trab::implementation
                 {
                     continue;
                 }
+                keepConsoleOpen = keepConsoleOpen || IsPersistentTerminalCommand(profileCommand.command);
                 if (!batchCommand.empty())
                 {
                     batchCommand += L"; ";
@@ -1580,7 +1599,7 @@ namespace winrt::Trab::implementation
                 co_return;
             }
 
-            LaunchPowerShellCommand(batchCommand);
+            LaunchPowerShellCommand(batchCommand, keepConsoleOpen);
         }
         catch (std::exception const& error)
         {
@@ -1610,6 +1629,7 @@ namespace winrt::Trab::implementation
             co_return true;
         }
 
+        auto keepConsoleOpen = IsPersistentTerminalCommand(commandValue);
         auto commandText = BuildPowerShellCommand(ProfileCommand{ std::move(commandValue), std::move(argumentsValue), delayMilliseconds });
 
         StackPanel dialogContent;
@@ -1639,7 +1659,7 @@ namespace winrt::Trab::implementation
 
         try
         {
-            LaunchPowerShellCommand(commandText);
+            LaunchPowerShellCommand(commandText, keepConsoleOpen);
             co_return true;
         }
         catch (std::system_error const& error)
