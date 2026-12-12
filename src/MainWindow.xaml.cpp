@@ -15,6 +15,7 @@
 #include <shellapi.h>
 #include <shobjidl_core.h>
 #include <string_view>
+#include <unordered_set>
 #include <microsoft.ui.xaml.window.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.Globalization.NumberFormatting.h>
@@ -44,6 +45,205 @@ namespace
     constexpr UINT TrayMenuRestoreCommand = 1;
     constexpr UINT TrayMenuLaunchCommandBase = 100;
     constexpr UINT TrayMenuExitCommand = 2;
+    constexpr wchar_t ExclusionFileName[] = L"exclude_processes.txt";
+
+    struct CaseInsensitiveHash
+    {
+        using is_transparent = void;
+
+        size_t operator()(std::wstring_view value) const noexcept
+        {
+            size_t hash{};
+            for (auto character : value)
+            {
+                hash = hash * 31 + static_cast<size_t>(std::towlower(character));
+            }
+            return hash;
+        }
+    };
+
+    struct CaseInsensitiveEqual
+    {
+        using is_transparent = void;
+
+        bool operator()(std::wstring_view left, std::wstring_view right) const noexcept
+        {
+            return left.size() == right.size() && std::equal(left.begin(), left.end(), right.begin(), [](wchar_t leftCharacter, wchar_t rightCharacter)
+            {
+                return std::towlower(leftCharacter) == std::towlower(rightCharacter);
+            });
+        }
+    };
+
+    using ExcludedProcessNames = std::unordered_set<std::wstring, CaseInsensitiveHash, CaseInsensitiveEqual>;
+
+    std::filesystem::path GetExclusionFilePath()
+    {
+        std::vector<wchar_t> executablePathBuffer(32768);
+        auto pathLength = GetModuleFileNameW(nullptr, executablePathBuffer.data(), static_cast<DWORD>(executablePathBuffer.size()));
+        if (pathLength == 0 || pathLength >= executablePathBuffer.size())
+        {
+            throw std::system_error(GetLastError(), std::system_category(), "Could not determine the application directory");
+        }
+
+        return std::filesystem::path(std::wstring(executablePathBuffer.data(), pathLength)).parent_path() / ExclusionFileName;
+    }
+
+    ExcludedProcessNames ReadExcludedProcessNames(std::filesystem::path const& path)
+    {
+        std::ifstream input(path, std::ios::binary);
+        if (!input)
+        {
+            throw std::runtime_error("Could not open exclude_processes.txt for reading");
+        }
+
+        ExcludedProcessNames excludedNames;
+        std::string line;
+        bool firstLine = true;
+        while (std::getline(input, line))
+        {
+            if (!line.empty() && line.back() == '\r')
+            {
+                line.pop_back();
+            }
+            if (firstLine && line.starts_with("\xEF\xBB\xBF"))
+            {
+                line.erase(0, 3);
+            }
+            firstLine = false;
+            if (line.empty())
+            {
+                continue;
+            }
+            if (line.size() > static_cast<size_t>((std::numeric_limits<int>::max)()))
+            {
+                throw std::runtime_error("An exclusion process name is too long");
+            }
+
+            auto const lineLength = static_cast<int>(line.size());
+            auto wideLength = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line.data(), lineLength, nullptr, 0);
+            if (wideLength == 0)
+            {
+                throw std::system_error(GetLastError(), std::system_category(), "exclude_processes.txt contains invalid UTF-8");
+            }
+            std::wstring processName(static_cast<size_t>(wideLength), L'\0');
+            if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line.data(), lineLength, processName.data(), wideLength) != wideLength)
+            {
+                throw std::system_error(GetLastError(), std::system_category(), "Could not read a process name from exclude_processes.txt");
+            }
+
+            auto first = std::find_if_not(processName.begin(), processName.end(), [](wchar_t character)
+            {
+                return std::iswspace(character) != 0;
+            });
+            auto last = std::find_if_not(processName.rbegin(), processName.rend(), [](wchar_t character)
+            {
+                return std::iswspace(character) != 0;
+            }).base();
+            if (first < last)
+            {
+                excludedNames.emplace(first, last);
+            }
+        }
+        if (input.bad())
+        {
+            throw std::runtime_error("Could not read exclude_processes.txt");
+        }
+        return excludedNames;
+    }
+
+    struct CloseWindowsContext
+    {
+        ExcludedProcessNames const& excludedNames;
+        DWORD currentProcessId;
+        size_t requestsSent{};
+        size_t requestsFailed{};
+    };
+
+    BOOL CALLBACK CloseEligibleWindow(HWND window, LPARAM parameter)
+    {
+        auto& context = *reinterpret_cast<CloseWindowsContext*>(parameter);
+        if (!IsWindowVisible(window))
+        {
+            return TRUE;
+        }
+
+        wchar_t title[2]{};
+        if (GetWindowTextW(window, title, static_cast<int>(std::size(title))) == 0)
+        {
+            return TRUE;
+        }
+
+        DWORD processId{};
+        if (GetWindowThreadProcessId(window, &processId) == 0 || processId == context.currentProcessId)
+        {
+            return TRUE;
+        }
+
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
+        if (!process)
+        {
+            return TRUE;
+        }
+
+        wchar_t executablePath[32768]{};
+        DWORD executablePathLength = static_cast<DWORD>(std::size(executablePath));
+        auto processNameAvailable = QueryFullProcessImageNameW(process, 0, executablePath, &executablePathLength) != FALSE;
+        CloseHandle(process);
+        if (!processNameAvailable || executablePathLength == 0)
+        {
+            return TRUE;
+        }
+
+        std::wstring_view processName(executablePath, executablePathLength);
+        auto fileNameStart = processName.find_last_of(L"\\/");
+        if (fileNameStart != std::wstring_view::npos)
+        {
+            processName.remove_prefix(fileNameStart + 1);
+        }
+        auto extensionStart = processName.find_last_of(L'.');
+        if (extensionStart != std::wstring_view::npos && CaseInsensitiveEqual{}(processName.substr(extensionStart), L".exe"))
+        {
+            processName = processName.substr(0, extensionStart);
+        }
+        if (context.excludedNames.find(processName) != context.excludedNames.end())
+        {
+            return TRUE;
+        }
+
+        if (PostMessageW(window, WM_CLOSE, 0, 0))
+        {
+            ++context.requestsSent;
+        }
+        else
+        {
+            ++context.requestsFailed;
+        }
+        return TRUE;
+    }
+
+    struct CloseWindowsResult
+    {
+        size_t requestsSent{};
+        size_t requestsFailed{};
+    };
+
+    CloseWindowsResult CloseAllEligibleWindows()
+    {
+        auto excludedNames = ReadExcludedProcessNames(GetExclusionFilePath());
+        CloseWindowsContext context{ excludedNames, GetCurrentProcessId() };
+        SetLastError(ERROR_SUCCESS);
+        if (!EnumWindows(CloseEligibleWindow, reinterpret_cast<LPARAM>(&context)))
+        {
+            auto error = GetLastError();
+            if (error != ERROR_SUCCESS)
+            {
+                throw std::system_error(error, std::system_category(), "Could not enumerate top-level windows");
+            }
+            throw std::runtime_error("Could not enumerate top-level windows");
+        }
+        return { context.requestsSent, context.requestsFailed };
+    }
 
     std::wstring QuotePowerShellString(std::wstring const& value)
     {
@@ -596,7 +796,7 @@ namespace winrt::Trab::implementation
             for (uint32_t columnIndex = 0; columnIndex < rowItems.Size(); ++columnIndex)
             {
                 auto button = rowItems.GetAt(columnIndex).try_as<Button>();
-                if (button)
+                if (button && button.Tag())
                 {
                     launchButtons.push_back(button);
                 }
@@ -704,6 +904,24 @@ namespace winrt::Trab::implementation
         }
 
         return DefSubclassProc(window, message, wParam, lParam);
+    }
+
+    void MainWindow::CloseAllWindows_Click(IInspectable const&, RoutedEventArgs const&)
+    {
+        try
+        {
+            auto result = CloseAllEligibleWindows();
+            auto message = L"Close requests sent to " + std::to_wstring(result.requestsSent) + L" windows.";
+            if (result.requestsFailed != 0)
+            {
+                message += L" " + std::to_wstring(result.requestsFailed) + L" windows could not be contacted.";
+            }
+            ShowMessageAsync(L"Close all", hstring{ message });
+        }
+        catch (std::exception const& error)
+        {
+            ShowMessageAsync(L"Close all failed", to_hstring(error.what()));
+        }
     }
 
     void MainWindow::MainPivot_SelectionChanged(IInspectable const&, SelectionChangedEventArgs const&)
@@ -897,6 +1115,60 @@ namespace winrt::Trab::implementation
                 emptyMessage.Text(L"No profiles found.");
                 LaunchProfilesPanel().Children().Append(emptyMessage);
             }
+
+            if (profileIndex % 2 == 0)
+            {
+                profileRow = Grid();
+                profileRow.ColumnSpacing(6);
+                profileRow.HorizontalAlignment(HorizontalAlignment::Left);
+                ColumnDefinition firstColumn;
+                firstColumn.Width(GridLength{ 168, GridUnitType::Pixel });
+                profileRow.ColumnDefinitions().Append(firstColumn);
+                ColumnDefinition secondColumn;
+                secondColumn.Width(GridLength{ 168, GridUnitType::Pixel });
+                profileRow.ColumnDefinitions().Append(secondColumn);
+                LaunchProfilesPanel().Children().Append(profileRow);
+            }
+
+            TextBlock closeAllText;
+            closeAllText.Text(L"Close all");
+            closeAllText.FontSize(16);
+            closeAllText.TextWrapping(TextWrapping::Wrap);
+            closeAllText.TextAlignment(TextAlignment::Center);
+
+            SymbolIcon closeAllIcon(Symbol::Cancel);
+            closeAllIcon.Width(24);
+            closeAllIcon.Height(24);
+            Viewbox closeAllIconView;
+            closeAllIconView.Width(72);
+            closeAllIconView.Height(72);
+            closeAllIconView.Child(closeAllIcon);
+
+            Grid closeAllContent;
+            closeAllContent.ColumnSpacing(6);
+            closeAllContent.RowSpacing(9);
+            closeAllContent.HorizontalAlignment(HorizontalAlignment::Center);
+            RowDefinition closeAllIconRow;
+            closeAllIconRow.Height(GridLength{ 1, GridUnitType::Auto });
+            closeAllContent.RowDefinitions().Append(closeAllIconRow);
+            RowDefinition closeAllDescriptionRow;
+            closeAllDescriptionRow.Height(GridLength{ 1, GridUnitType::Auto });
+            closeAllContent.RowDefinitions().Append(closeAllDescriptionRow);
+            Grid::SetRow(closeAllIconView, 0);
+            closeAllContent.Children().Append(closeAllIconView);
+            Grid::SetRow(closeAllText, 1);
+            closeAllContent.Children().Append(closeAllText);
+
+            Button closeAllButton;
+            closeAllButton.Width(168);
+            closeAllButton.Height(144);
+            closeAllButton.Content(closeAllContent);
+            closeAllButton.HorizontalAlignment(HorizontalAlignment::Stretch);
+            closeAllButton.HorizontalContentAlignment(HorizontalAlignment::Center);
+            closeAllButton.Name(L"CloseAllWindows");
+            closeAllButton.Click({ this, &MainWindow::CloseAllWindows_Click });
+            Grid::SetColumn(closeAllButton, profileIndex % 2);
+            profileRow.Children().Append(closeAllButton);
         }
         catch (std::exception const& error)
         {

@@ -33,6 +33,7 @@ namespace winrt::Trab::implementation
         void RemoveTrayIcon();
         void RestoreFromTray();
         void ShowTrayContextMenu();
+        void CloseAllWindows_Click(winrt::Windows::Foundation::IInspectable const& sender, Microsoft::UI::Xaml::RoutedEventArgs const& args);
         winrt::Windows::Foundation::IAsyncOperation<bool> ConfirmAndLaunchCommandAsync(std::wstring commandValue, std::wstring argumentsValue, int delayMilliseconds);
         void RefreshLaunchProfiles();
         void AddDescriptionInput(Microsoft::UI::Xaml::Controls::TextBox const& description, Microsoft::UI::Xaml::Controls::Button const& iconButton);
