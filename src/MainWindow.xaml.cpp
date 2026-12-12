@@ -5,6 +5,7 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <commctrl.h>
@@ -12,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <shellapi.h>
 #include <shobjidl_core.h>
 #include <string_view>
@@ -46,6 +48,7 @@ namespace
     constexpr UINT TrayMenuLaunchCommandBase = 100;
     constexpr UINT TrayMenuExitCommand = 2;
     constexpr wchar_t ExclusionFileName[] = L"exclude_processes.txt";
+    constexpr wchar_t SettingsFileName[] = L"trab_settings.txt";
 
     struct CaseInsensitiveHash
     {
@@ -77,7 +80,7 @@ namespace
 
     using ExcludedProcessNames = std::unordered_set<std::wstring, CaseInsensitiveHash, CaseInsensitiveEqual>;
 
-    std::filesystem::path GetExclusionFilePath()
+    std::filesystem::path GetApplicationDirectory()
     {
         std::vector<wchar_t> executablePathBuffer(32768);
         auto pathLength = GetModuleFileNameW(nullptr, executablePathBuffer.data(), static_cast<DWORD>(executablePathBuffer.size()));
@@ -86,7 +89,251 @@ namespace
             throw std::system_error(GetLastError(), std::system_category(), "Could not determine the application directory");
         }
 
-        return std::filesystem::path(std::wstring(executablePathBuffer.data(), pathLength)).parent_path() / ExclusionFileName;
+        return std::filesystem::path(std::wstring(executablePathBuffer.data(), pathLength)).parent_path();
+    }
+
+    std::filesystem::path GetExclusionFilePath()
+    {
+        return GetApplicationDirectory() / ExclusionFileName;
+    }
+
+    std::filesystem::path GetSettingsFilePath()
+    {
+        return GetApplicationDirectory() / SettingsFileName;
+    }
+
+    std::string_view TrimAsciiWhitespace(std::string_view value) noexcept
+    {
+        while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front())) != 0)
+        {
+            value.remove_prefix(1);
+        }
+        while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back())) != 0)
+        {
+            value.remove_suffix(1);
+        }
+        return value;
+    }
+
+    bool TryParseInt32(std::string_view text, int32_t& result) noexcept
+    {
+        if (text.empty())
+        {
+            return false;
+        }
+        auto const [parseEnd, error] = std::from_chars(text.data(), text.data() + text.size(), result);
+        return error == std::errc{} && parseEnd == text.data() + text.size();
+    }
+
+    std::optional<Windows::Graphics::RectInt32> LoadWindowBoundsFromFile(std::filesystem::path const& path)
+    {
+        std::ifstream input(path, std::ios::binary);
+        if (!input)
+        {
+            return std::nullopt;
+        }
+
+        Windows::Graphics::RectInt32 bounds{};
+        bool hasWidth = false;
+        bool hasHeight = false;
+        bool hasX = false;
+        bool hasY = false;
+
+        std::string line;
+        bool firstLine = true;
+        while (std::getline(input, line))
+        {
+            if (firstLine && line.starts_with("\xEF\xBB\xBF"))
+            {
+                line.erase(0, 3);
+            }
+            firstLine = false;
+
+            auto trimmed = TrimAsciiWhitespace(line);
+            if (trimmed.empty() || trimmed.starts_with('#'))
+            {
+                continue;
+            }
+
+            auto separator = trimmed.find('=');
+            if (separator == std::string_view::npos)
+            {
+                continue;
+            }
+
+            auto key = TrimAsciiWhitespace(trimmed.substr(0, separator));
+            auto value = TrimAsciiWhitespace(trimmed.substr(separator + 1));
+            int32_t parsedValue{};
+            if (!TryParseInt32(value, parsedValue))
+            {
+                continue;
+            }
+
+            if (key == "width")
+            {
+                bounds.Width = parsedValue;
+                hasWidth = true;
+            }
+            else if (key == "height")
+            {
+                bounds.Height = parsedValue;
+                hasHeight = true;
+            }
+            else if (key == "x")
+            {
+                bounds.X = parsedValue;
+                hasX = true;
+            }
+            else if (key == "y")
+            {
+                bounds.Y = parsedValue;
+                hasY = true;
+            }
+        }
+
+        if (input.bad() || !hasWidth || !hasHeight || !hasX || !hasY || bounds.Width <= 0 || bounds.Height <= 0)
+        {
+            return std::nullopt;
+        }
+
+        return bounds;
+    }
+
+    void SaveWindowBoundsToFile(std::filesystem::path const& path, Windows::Graphics::RectInt32 const& bounds)
+    {
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        if (!output)
+        {
+            throw std::runtime_error("Could not open trab_settings.txt for writing");
+        }
+
+        output << "width=" << bounds.Width << "\r\n"
+            << "height=" << bounds.Height << "\r\n"
+            << "x=" << bounds.X << "\r\n"
+            << "y=" << bounds.Y << "\r\n";
+
+        if (!output)
+        {
+            throw std::runtime_error("Could not write trab_settings.txt");
+        }
+    }
+
+    Windows::Graphics::RectInt32 EnsureVisibleWindowBounds(Windows::Graphics::RectInt32 bounds)
+    {
+        auto right = static_cast<int64_t>(bounds.X) + bounds.Width;
+        auto bottom = static_cast<int64_t>(bounds.Y) + bounds.Height;
+        RECT targetRect{
+            bounds.X,
+            bounds.Y,
+            static_cast<LONG>(std::clamp<int64_t>(right, (std::numeric_limits<LONG>::min)(), (std::numeric_limits<LONG>::max)())),
+            static_cast<LONG>(std::clamp<int64_t>(bottom, (std::numeric_limits<LONG>::min)(), (std::numeric_limits<LONG>::max)()))
+        };
+
+        HMONITOR monitor = MonitorFromRect(&targetRect, MONITOR_DEFAULTTONEAREST);
+        if (!monitor)
+        {
+            return bounds;
+        }
+
+        MONITORINFO monitorInfo{};
+        monitorInfo.cbSize = sizeof(monitorInfo);
+        if (!GetMonitorInfoW(monitor, &monitorInfo))
+        {
+            return bounds;
+        }
+
+        auto const& workArea = monitorInfo.rcWork;
+        auto const workWidth = workArea.right - workArea.left;
+        auto const workHeight = workArea.bottom - workArea.top;
+        if (workWidth <= 0 || workHeight <= 0)
+        {
+            return bounds;
+        }
+
+        RECT intersection{};
+        constexpr LONG MinimumVisibleExtent = 32;
+        bool hasVisibleIntersection = IntersectRect(&intersection, &targetRect, &workArea) != FALSE &&
+            (intersection.right - intersection.left) >= MinimumVisibleExtent &&
+            (intersection.bottom - intersection.top) >= MinimumVisibleExtent;
+        if (hasVisibleIntersection)
+        {
+            return bounds;
+        }
+
+        bounds.Width = (std::min)(bounds.Width, static_cast<int32_t>(workWidth));
+        bounds.Height = (std::min)(bounds.Height, static_cast<int32_t>(workHeight));
+        bounds.X = std::clamp(bounds.X, static_cast<int32_t>(workArea.left), static_cast<int32_t>(workArea.right - bounds.Width));
+        bounds.Y = std::clamp(bounds.Y, static_cast<int32_t>(workArea.top), static_cast<int32_t>(workArea.bottom - bounds.Height));
+        return bounds;
+    }
+
+    std::optional<Windows::Graphics::RectInt32> TryGetWindowRectBounds(HWND window)
+    {
+        if (!window)
+        {
+            return std::nullopt;
+        }
+
+        RECT rect{};
+        if (!GetWindowRect(window, &rect))
+        {
+            return std::nullopt;
+        }
+
+        auto width = static_cast<int32_t>(rect.right - rect.left);
+        auto height = static_cast<int32_t>(rect.bottom - rect.top);
+        if (width <= 0 || height <= 0)
+        {
+            return std::nullopt;
+        }
+
+        return Windows::Graphics::RectInt32{
+            static_cast<int32_t>(rect.left),
+            static_cast<int32_t>(rect.top),
+            width,
+            height
+        };
+    }
+
+    std::optional<Windows::Graphics::RectInt32> TryGetNormalWindowBounds(HWND window)
+    {
+        if (!window)
+        {
+            return std::nullopt;
+        }
+
+        WINDOWPLACEMENT placement{};
+        placement.length = sizeof(placement);
+        if (!GetWindowPlacement(window, &placement))
+        {
+            return std::nullopt;
+        }
+
+        auto rect = placement.rcNormalPosition;
+        auto width = static_cast<int32_t>(rect.right - rect.left);
+        auto height = static_cast<int32_t>(rect.bottom - rect.top);
+        if (width <= 0 || height <= 0)
+        {
+            return std::nullopt;
+        }
+
+        if (HMONITOR monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST))
+        {
+            MONITORINFO monitorInfo{};
+            monitorInfo.cbSize = sizeof(monitorInfo);
+            if (GetMonitorInfoW(monitor, &monitorInfo))
+            {
+                rect.left += monitorInfo.rcWork.left - monitorInfo.rcMonitor.left;
+                rect.top += monitorInfo.rcWork.top - monitorInfo.rcMonitor.top;
+            }
+        }
+
+        return Windows::Graphics::RectInt32{
+            static_cast<int32_t>(rect.left),
+            static_cast<int32_t>(rect.top),
+            width,
+            height
+        };
     }
 
     ExcludedProcessNames ReadExcludedProcessNames(std::filesystem::path const& path)
@@ -643,15 +890,16 @@ namespace winrt::Trab::implementation
         MainWindowT::InitializeComponent();
         RootGrid().RequestedTheme(ElementTheme::Light);
 
-        auto appWindow = AppWindow();
-        appWindow.Title(L"Trab - Have a great workday");
-        appWindow.Resize({ 540, 640 });
-
         auto windowNative = this->try_as<::IWindowNative>();
         if (windowNative)
         {
             windowNative->get_WindowHandle(&m_windowHandle);
         }
+
+        auto appWindow = AppWindow();
+        appWindow.Title(L"Trab - Have a great workday");
+        ApplyInitialWindowBounds(appWindow);
+
         if (!m_windowHandle || !SetWindowSubclass(m_windowHandle, WindowSubclassProc, WindowSubclassIdentifier, reinterpret_cast<DWORD_PTR>(this)))
         {
             MessageBoxW(m_windowHandle, L"Trab could not enable minimizing to the system tray.", L"Trab", MB_OK | MB_ICONERROR);
@@ -744,6 +992,67 @@ namespace winrt::Trab::implementation
         RefreshLaunchProfiles();
     }
 
+    void MainWindow::ApplyInitialWindowBounds(Microsoft::UI::Windowing::AppWindow const& appWindow)
+    {
+        std::optional<Windows::Graphics::RectInt32> savedBounds;
+        try
+        {
+            savedBounds = LoadWindowBoundsFromFile(GetSettingsFilePath());
+        }
+        catch (std::exception const&)
+        {
+        }
+
+        if (savedBounds)
+        {
+            auto visibleBounds = EnsureVisibleWindowBounds(*savedBounds);
+            appWindow.MoveAndResize(visibleBounds);
+            m_lastWindowBounds = visibleBounds;
+            return;
+        }
+
+        auto dpi = m_windowHandle ? GetDpiForWindow(m_windowHandle) : 0u;
+        auto rasterizationScale = dpi > 0 ? static_cast<double>(dpi) / static_cast<double>(USER_DEFAULT_SCREEN_DPI) : 1.0;
+        appWindow.Resize({
+            static_cast<int32_t>(std::lround(410.0 * rasterizationScale)),
+            static_cast<int32_t>(std::lround(660.0 * rasterizationScale)) });
+    }
+
+    void MainWindow::UpdateLastWindowBounds()
+    {
+        if (!m_windowHandle || !IsWindowVisible(m_windowHandle) || IsIconic(m_windowHandle) || IsZoomed(m_windowHandle))
+        {
+            return;
+        }
+
+        if (auto bounds = TryGetWindowRectBounds(m_windowHandle))
+        {
+            m_lastWindowBounds = bounds;
+        }
+    }
+
+    void MainWindow::SaveWindowSettings()
+    {
+        UpdateLastWindowBounds();
+        auto bounds = m_lastWindowBounds;
+        if (!bounds)
+        {
+            bounds = TryGetNormalWindowBounds(m_windowHandle);
+        }
+        if (!bounds)
+        {
+            return;
+        }
+
+        try
+        {
+            SaveWindowBoundsToFile(GetSettingsFilePath(), *bounds);
+        }
+        catch (std::exception const&)
+        {
+        }
+    }
+
     bool MainWindow::AddTrayIcon()
     {
         if (m_trayIconAdded)
@@ -800,23 +1109,13 @@ namespace winrt::Trab::implementation
         }
 
         std::vector<Button> launchButtons;
-        auto launchRows = LaunchProfilesPanel().Children();
-        for (uint32_t rowIndex = 0; rowIndex < launchRows.Size(); ++rowIndex)
+        auto launchItems = LaunchProfilesPanel().Items();
+        for (uint32_t itemIndex = 0; itemIndex < launchItems.Size(); ++itemIndex)
         {
-            auto row = launchRows.GetAt(rowIndex).try_as<Grid>();
-            if (!row)
+            auto button = launchItems.GetAt(itemIndex).try_as<Button>();
+            if (button && button.Tag())
             {
-                continue;
-            }
-
-            auto rowItems = row.Children();
-            for (uint32_t columnIndex = 0; columnIndex < rowItems.Size(); ++columnIndex)
-            {
-                auto button = rowItems.GetAt(columnIndex).try_as<Button>();
-                if (button && button.Tag())
-                {
-                    launchButtons.push_back(button);
-                }
+                launchButtons.push_back(button);
             }
         }
 
@@ -886,7 +1185,11 @@ namespace winrt::Trab::implementation
     LRESULT CALLBACK MainWindow::WindowSubclassProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR subclassId, DWORD_PTR referenceData)
     {
         auto self = reinterpret_cast<MainWindow*>(referenceData);
-        if (message == WM_SIZE && wParam == SIZE_MINIMIZED)
+        if (message == WM_MOVE || (message == WM_SIZE && wParam == SIZE_RESTORED))
+        {
+            self->UpdateLastWindowBounds();
+        }
+        else if (message == WM_SIZE && wParam == SIZE_MINIMIZED)
         {
             if (self->AddTrayIcon())
             {
@@ -913,6 +1216,10 @@ namespace winrt::Trab::implementation
         }
         else if (message == WM_CLOSE || message == WM_NCDESTROY)
         {
+            if (message == WM_CLOSE)
+            {
+                self->SaveWindowSettings();
+            }
             self->RemoveTrayIcon();
             if (message == WM_NCDESTROY)
             {
@@ -949,9 +1256,26 @@ namespace winrt::Trab::implementation
         }
     }
 
+    void MainWindow::LaunchProfilesPanel_SizeChanged(IInspectable const&, SizeChangedEventArgs const& args)
+    {
+        constexpr double CardWidth = 168.0;
+        constexpr double CardSpacing = 6.0;
+
+        auto availableWidth = args.NewSize().Width;
+        auto columnCount = availableWidth > 0.0
+            ? static_cast<int32_t>((availableWidth + CardSpacing) / (CardWidth + CardSpacing))
+            : 1;
+        columnCount = std::clamp(columnCount, availableWidth > CardWidth ? 3 : 1, 4);
+
+        if (auto itemsPanel = LaunchProfilesPanel().ItemsPanelRoot().try_as<ItemsWrapGrid>())
+        {
+            itemsPanel.MaximumRowsOrColumns(columnCount);
+        }
+    }
+
     void MainWindow::RefreshLaunchProfiles()
     {
-        LaunchProfilesPanel().Children().Clear();
+        LaunchProfilesPanel().Items().Clear();
 
         try
         {
@@ -968,7 +1292,7 @@ namespace winrt::Trab::implementation
             {
                 TextBlock emptyMessage;
                 emptyMessage.Text(L"No profiles found.");
-                LaunchProfilesPanel().Children().Append(emptyMessage);
+                LaunchProfilesPanel().Items().Append(emptyMessage);
                 return;
             }
 
@@ -988,7 +1312,6 @@ namespace winrt::Trab::implementation
             std::sort(profileFiles.begin(), profileFiles.end());
 
             uint32_t profileIndex = 0;
-            Grid profileRow;
             for (auto const& profileFile : profileFiles)
             {
                 std::ifstream input(profileFile);
@@ -1108,21 +1431,7 @@ namespace winrt::Trab::implementation
                 profileButton.Tag(box_value(hstring{ profileFile.wstring() }));
                 profileButton.Click({ this, &MainWindow::LaunchProfile_Click });
 
-                if (profileIndex % 2 == 0)
-                {
-                    profileRow = Grid();
-                    profileRow.ColumnSpacing(6);
-                    profileRow.HorizontalAlignment(HorizontalAlignment::Left);
-                    ColumnDefinition firstColumn;
-                    firstColumn.Width(GridLength{ 168, GridUnitType::Pixel });
-                    profileRow.ColumnDefinitions().Append(firstColumn);
-                    ColumnDefinition secondColumn;
-                    secondColumn.Width(GridLength{ 168, GridUnitType::Pixel });
-                    profileRow.ColumnDefinitions().Append(secondColumn);
-                    LaunchProfilesPanel().Children().Append(profileRow);
-                }
-                Grid::SetColumn(profileButton, profileIndex % 2);
-                profileRow.Children().Append(profileButton);
+                LaunchProfilesPanel().Items().Append(profileButton);
                 ++profileIndex;
             }
 
@@ -1130,21 +1439,7 @@ namespace winrt::Trab::implementation
             {
                 TextBlock emptyMessage;
                 emptyMessage.Text(L"No profiles found.");
-                LaunchProfilesPanel().Children().Append(emptyMessage);
-            }
-
-            if (profileIndex % 2 == 0)
-            {
-                profileRow = Grid();
-                profileRow.ColumnSpacing(6);
-                profileRow.HorizontalAlignment(HorizontalAlignment::Left);
-                ColumnDefinition firstColumn;
-                firstColumn.Width(GridLength{ 168, GridUnitType::Pixel });
-                profileRow.ColumnDefinitions().Append(firstColumn);
-                ColumnDefinition secondColumn;
-                secondColumn.Width(GridLength{ 168, GridUnitType::Pixel });
-                profileRow.ColumnDefinitions().Append(secondColumn);
-                LaunchProfilesPanel().Children().Append(profileRow);
+                LaunchProfilesPanel().Items().Append(emptyMessage);
             }
 
             TextBlock closeAllText;
@@ -1184,8 +1479,7 @@ namespace winrt::Trab::implementation
             closeAllButton.HorizontalContentAlignment(HorizontalAlignment::Center);
             closeAllButton.Name(L"CloseAllWindows");
             closeAllButton.Click({ this, &MainWindow::CloseAllWindows_Click });
-            Grid::SetColumn(closeAllButton, profileIndex % 2);
-            profileRow.Children().Append(closeAllButton);
+            LaunchProfilesPanel().Items().Append(closeAllButton);
         }
         catch (std::exception const& error)
         {

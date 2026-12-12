@@ -2,10 +2,13 @@
 
 #include "MainWindow.g.h"
 
+#include <winrt/Microsoft.UI.Windowing.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
+#include <winrt/Windows.Graphics.h>
 #include <windows.h>
 #include <commctrl.h>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -17,6 +20,7 @@ namespace winrt::Trab::implementation
 
         void InitializeComponent();
         void MainPivot_SelectionChanged(winrt::Windows::Foundation::IInspectable const& sender, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const& args);
+        void LaunchProfilesPanel_SizeChanged(winrt::Windows::Foundation::IInspectable const& sender, Microsoft::UI::Xaml::SizeChangedEventArgs const& args);
         void ThemeToggle_Toggled(winrt::Windows::Foundation::IInspectable const& sender, Microsoft::UI::Xaml::RoutedEventArgs const& args);
         void NewProfileButton_Click(winrt::Windows::Foundation::IInspectable const& sender, Microsoft::UI::Xaml::RoutedEventArgs const& args);
         void ProfileComboBox_SelectionChanged(winrt::Windows::Foundation::IInspectable const& sender, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const& args);
@@ -29,6 +33,9 @@ namespace winrt::Trab::implementation
 
     private:
         static LRESULT CALLBACK WindowSubclassProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR subclassId, DWORD_PTR referenceData);
+        void ApplyInitialWindowBounds(Microsoft::UI::Windowing::AppWindow const& appWindow);
+        void UpdateLastWindowBounds();
+        void SaveWindowSettings();
         bool AddTrayIcon();
         void RemoveTrayIcon();
         void RestoreFromTray();
@@ -61,6 +68,7 @@ namespace winrt::Trab::implementation
         std::map<std::wstring, ProfileIconSelection> m_profileIcons;
         std::map<std::wstring, std::vector<CommandRow>> m_profileCommands;
         HWND m_windowHandle{};
+        std::optional<winrt::Windows::Graphics::RectInt32> m_lastWindowBounds;
         bool m_trayIconAdded{};
         uint32_t m_nextProfileNumber{ 1 };
     };

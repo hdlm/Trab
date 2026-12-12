@@ -46,10 +46,20 @@
                         Height="1"
                         Margin="0,8"
                         Background="Gray" />
-                    <StackPanel
+                    <GridView
                         x:Name="LaunchProfilesPanel"
                         Grid.Row="2"
-                        Spacing="12" />
+                        SelectionMode="None"
+                        HorizontalAlignment="Left"
+                        SizeChanged="LaunchProfilesPanel_SizeChanged">
+                        <GridView.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <ItemsWrapGrid
+                                    Orientation="Horizontal"
+                                    MaximumRowsOrColumns="3" />
+                            </ItemsPanelTemplate>
+                        </GridView.ItemsPanel>
+                    </GridView>
                 </Grid>
             </PivotItem>
             <PivotItem Header="Customize">
