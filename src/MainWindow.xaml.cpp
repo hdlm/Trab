@@ -49,6 +49,7 @@ namespace
     constexpr UINT TrayMenuExitCommand = 2;
     constexpr wchar_t ExclusionFileName[] = L"exclude_processes.txt";
     constexpr wchar_t SettingsFileName[] = L"trab_settings.txt";
+    constexpr wchar_t AppIconRelativePath[] = L"Assets\\trab.ico";
 
     struct CaseInsensitiveHash
     {
@@ -100,6 +101,11 @@ namespace
     std::filesystem::path GetSettingsFilePath()
     {
         return GetApplicationDirectory() / SettingsFileName;
+    }
+
+    std::filesystem::path GetAppIconFilePath()
+    {
+        return GetApplicationDirectory() / AppIconRelativePath;
     }
 
     std::string_view TrimAsciiWhitespace(std::string_view value) noexcept
@@ -898,6 +904,7 @@ namespace winrt::Trab::implementation
 
         auto appWindow = AppWindow();
         appWindow.Title(L"Trab - Have a great workday");
+        ApplyWindowIcon(appWindow);
         ApplyInitialWindowBounds(appWindow);
 
         if (!m_windowHandle || !SetWindowSubclass(m_windowHandle, WindowSubclassProc, WindowSubclassIdentifier, reinterpret_cast<DWORD_PTR>(this)))
@@ -990,6 +997,30 @@ namespace winrt::Trab::implementation
         }
 
         RefreshLaunchProfiles();
+    }
+
+    void MainWindow::ApplyWindowIcon(Microsoft::UI::Windowing::AppWindow const& appWindow)
+    {
+        if (!appWindow)
+        {
+            return;
+        }
+
+        try
+        {
+            auto iconPath = GetAppIconFilePath();
+            std::error_code fileError;
+            if (std::filesystem::is_regular_file(iconPath, fileError) && !fileError)
+            {
+                appWindow.SetIcon(hstring{ iconPath.wstring() });
+            }
+        }
+        catch (hresult_error const&)
+        {
+        }
+        catch (std::exception const&)
+        {
+        }
     }
 
     void MainWindow::ApplyInitialWindowBounds(Microsoft::UI::Windowing::AppWindow const& appWindow)

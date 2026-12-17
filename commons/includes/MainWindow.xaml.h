@@ -33,6 +33,7 @@ namespace winrt::Trab::implementation
 
     private:
         static LRESULT CALLBACK WindowSubclassProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR subclassId, DWORD_PTR referenceData);
+        void ApplyWindowIcon(Microsoft::UI::Windowing::AppWindow const& appWindow);
         void ApplyInitialWindowBounds(Microsoft::UI::Windowing::AppWindow const& appWindow);
         void UpdateLastWindowBounds();
         void SaveWindowSettings();
