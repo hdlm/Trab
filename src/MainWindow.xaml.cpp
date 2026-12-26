@@ -823,10 +823,16 @@ namespace
         return encoded;
     }
 
-    void LaunchPowerShellCommand(std::wstring const& command, bool keepConsoleOpen)
+    bool IsExecutableFile(std::filesystem::path const& path) noexcept
+    {
+        auto attributes = GetFileAttributesW(path.c_str());
+        return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    }
+
+    std::optional<std::filesystem::path> FindPowerShellExecutable()
     {
         std::vector<std::filesystem::path> executableCandidates;
-        auto addInstallPath = [&executableCandidates](wchar_t const* variableName, bool isLocalAppData)
+        auto addInstallPath = [&executableCandidates](wchar_t const* variableName, std::initializer_list<wchar_t const*> subPaths)
         {
             std::vector<wchar_t> basePath(32768);
             auto pathLength = GetEnvironmentVariableW(variableName, basePath.data(), static_cast<DWORD>(basePath.size()));
@@ -835,28 +841,47 @@ namespace
                 return;
             }
 
-            auto candidate = std::filesystem::path(std::wstring(basePath.data(), pathLength));
-            if (isLocalAppData)
+            std::filesystem::path candidate(std::wstring(basePath.data(), pathLength));
+            for (auto const* subPath : subPaths)
             {
-                candidate /= L"Programs";
+                candidate /= subPath;
             }
-            candidate /= L"PowerShell";
-            candidate /= L"7";
-            candidate /= L"pwsh.exe";
             executableCandidates.push_back(std::move(candidate));
         };
 
-        addInstallPath(L"ProgramW6432", false);
-        addInstallPath(L"ProgramFiles", false);
-        addInstallPath(L"LOCALAPPDATA", true);
+        addInstallPath(L"ProgramW6432", { L"PowerShell", L"7", L"pwsh.exe" });
+        addInstallPath(L"ProgramFiles", { L"PowerShell", L"7", L"pwsh.exe" });
+        addInstallPath(L"LOCALAPPDATA", { L"Programs", L"PowerShell", L"7", L"pwsh.exe" });
+        addInstallPath(L"LOCALAPPDATA", { L"Microsoft", L"WindowsApps", L"pwsh.exe" });
 
-        auto executable = std::find_if(executableCandidates.begin(), executableCandidates.end(), [](std::filesystem::path const& candidate)
+        for (auto const& candidate : executableCandidates)
         {
-            return std::filesystem::is_regular_file(candidate);
-        });
-        if (executable == executableCandidates.end())
+            if (IsExecutableFile(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        std::vector<wchar_t> resolvedPath(32768);
+        auto resolvedLength = SearchPathW(nullptr, L"pwsh.exe", nullptr, static_cast<DWORD>(resolvedPath.size()), resolvedPath.data(), nullptr);
+        if (resolvedLength > 0 && resolvedLength < resolvedPath.size())
         {
-            throw std::system_error(ERROR_FILE_NOT_FOUND, std::system_category(), "PowerShell 7 (pwsh.exe) was not found in the standard installation locations");
+            std::filesystem::path candidate(std::wstring(resolvedPath.data(), resolvedLength));
+            if (IsExecutableFile(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return std::nullopt;
+    }
+
+    void LaunchPowerShellCommand(std::wstring const& command, bool keepConsoleOpen)
+    {
+        auto executable = FindPowerShellExecutable();
+        if (!executable)
+        {
+            throw std::system_error(ERROR_FILE_NOT_FOUND, std::system_category(), "PowerShell 7 (pwsh.exe) was not found in the standard installation locations or PATH");
         }
 
         auto executablePath = executable->wstring();
