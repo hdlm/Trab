@@ -513,26 +513,187 @@ namespace
         return quoted;
     }
 
+    bool IsExecutableFile(std::filesystem::path const& path) noexcept
+    {
+        auto attributes = GetFileAttributesW(path.c_str());
+        return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    }
+
+    std::optional<std::filesystem::path> TryGetEnvironmentPath(wchar_t const* variableName)
+    {
+        std::vector<wchar_t> basePath(32768);
+        auto pathLength = GetEnvironmentVariableW(variableName, basePath.data(), static_cast<DWORD>(basePath.size()));
+        if (pathLength == 0 || pathLength >= basePath.size())
+        {
+            return std::nullopt;
+        }
+        return std::filesystem::path(std::wstring(basePath.data(), pathLength));
+    }
+
+    std::optional<std::filesystem::path> FindExecutableOnPath(wchar_t const* fileName)
+    {
+        std::vector<wchar_t> resolvedPath(32768);
+        auto resolvedLength = SearchPathW(nullptr, fileName, nullptr, static_cast<DWORD>(resolvedPath.size()), resolvedPath.data(), nullptr);
+        if (resolvedLength > 0 && resolvedLength < resolvedPath.size())
+        {
+            std::filesystem::path candidate(std::wstring(resolvedPath.data(), resolvedLength));
+            if (IsExecutableFile(candidate))
+            {
+                return candidate;
+            }
+        }
+        return std::nullopt;
+    }
+
+    std::wstring TrimWideWhitespace(std::wstring_view value)
+    {
+        while (!value.empty() && std::iswspace(value.front()) != 0)
+        {
+            value.remove_prefix(1);
+        }
+        while (!value.empty() && std::iswspace(value.back()) != 0)
+        {
+            value.remove_suffix(1);
+        }
+        return std::wstring(value);
+    }
+
     std::wstring ResolveExecutableValue(std::wstring const& command)
     {
-        if (command == L"firefox" || command == L"firefox.exe")
+        auto trimmed = TrimWideWhitespace(command);
+        if (trimmed.empty())
         {
-            return L"C:\\Program Files\\Mozilla Firefox\\firefox.exe";
+            return trimmed;
         }
-        if (command == L"gnucash" || command == L"gnucash.exe")
+
+        auto fileName = std::filesystem::path(trimmed).filename().wstring();
+        auto hasExistingFile = IsExecutableFile(trimmed);
+
+        if (CaseInsensitiveEqual{}(trimmed, L"firefox") ||
+            CaseInsensitiveEqual{}(trimmed, L"firefox.exe") ||
+            (!hasExistingFile && CaseInsensitiveEqual{}(fileName, L"firefox.exe")))
         {
-            return L"C:\\Program Files (x86)\\gnucash\\bin\\gnucash.exe";
+            std::vector<std::filesystem::path> candidates{
+                L"C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+                L"C:\\Program Files (x86)\\Mozilla Firefox\\firefox.exe"
+            };
+            if (auto localAppData = TryGetEnvironmentPath(L"LOCALAPPDATA"))
+            {
+                candidates.push_back(*localAppData / L"Mozilla Firefox" / L"firefox.exe");
+                candidates.push_back(*localAppData / L"Microsoft" / L"WindowsApps" / L"firefox.exe");
+            }
+            for (auto const& candidate : candidates)
+            {
+                if (IsExecutableFile(candidate))
+                {
+                    return candidate.wstring();
+                }
+            }
+            if (auto pathMatch = FindExecutableOnPath(L"firefox.exe"))
+            {
+                return pathMatch->wstring();
+            }
+            return trimmed;
         }
-        if (command == L"bash")
+        if (CaseInsensitiveEqual{}(trimmed, L"gnucash") ||
+            CaseInsensitiveEqual{}(trimmed, L"gnucash.exe") ||
+            (!hasExistingFile && CaseInsensitiveEqual{}(fileName, L"gnucash.exe")))
         {
-            return L"C:\\Program Files\\Git\\git-bash.exe";
+            std::vector<std::filesystem::path> candidates{
+                L"C:\\Program Files (x86)\\gnucash\\bin\\gnucash.exe",
+                L"C:\\Program Files\\gnucash\\bin\\gnucash.exe"
+            };
+            for (auto const& candidate : candidates)
+            {
+                if (IsExecutableFile(candidate))
+                {
+                    return candidate.wstring();
+                }
+            }
+            if (auto pathMatch = FindExecutableOnPath(L"gnucash.exe"))
+            {
+                return pathMatch->wstring();
+            }
+            return trimmed;
         }
-        return command;
+        if (CaseInsensitiveEqual{}(trimmed, L"bash") ||
+            CaseInsensitiveEqual{}(trimmed, L"git-bash.exe") ||
+            (!hasExistingFile && CaseInsensitiveEqual{}(fileName, L"git-bash.exe")))
+        {
+            std::vector<std::filesystem::path> candidates{
+                L"C:\\Program Files\\Git\\git-bash.exe",
+                L"C:\\Program Files (x86)\\Git\\git-bash.exe"
+            };
+            for (auto const& candidate : candidates)
+            {
+                if (IsExecutableFile(candidate))
+                {
+                    return candidate.wstring();
+                }
+            }
+            if (auto pathMatch = FindExecutableOnPath(L"git-bash.exe"))
+            {
+                return pathMatch->wstring();
+            }
+            return trimmed;
+        }
+        return trimmed;
+    }
+
+    std::pair<std::wstring, std::wstring> ResolveCommandAndArguments(std::wstring const& rawCommand, std::wstring const& rawArguments)
+    {
+        auto command = TrimWideWhitespace(rawCommand);
+        auto arguments = TrimWideWhitespace(rawArguments);
+        auto resolved = ResolveExecutableValue(command);
+        if (IsExecutableFile(resolved))
+        {
+            return { std::move(resolved), std::move(arguments) };
+        }
+
+        std::wstring firstToken;
+        std::wstring inlineArguments;
+        if (!command.empty() && command.front() == L'"')
+        {
+            auto closingQuote = command.find(L'"', 1);
+            if (closingQuote != std::wstring::npos)
+            {
+                firstToken = command.substr(1, closingQuote - 1);
+                inlineArguments = TrimWideWhitespace(std::wstring_view(command).substr(closingQuote + 1));
+            }
+        }
+        else
+        {
+            auto separator = std::find_if(command.begin(), command.end(), [](wchar_t character)
+            {
+                return std::iswspace(character) != 0;
+            });
+            if (separator != command.end())
+            {
+                firstToken.assign(command.begin(), separator);
+                inlineArguments = TrimWideWhitespace(std::wstring_view(command).substr(static_cast<size_t>(separator - command.begin())));
+            }
+        }
+
+        if (!firstToken.empty())
+        {
+            auto resolvedToken = ResolveExecutableValue(firstToken);
+            if (IsExecutableFile(resolvedToken) || FindExecutableOnPath(resolvedToken.c_str()))
+            {
+                if (!inlineArguments.empty())
+                {
+                    arguments = arguments.empty() ? std::move(inlineArguments) : inlineArguments + L" " + arguments;
+                }
+                return { std::move(resolvedToken), std::move(arguments) };
+            }
+        }
+
+        return { std::move(resolved), std::move(arguments) };
     }
 
     bool IsPersistentTerminalCommand(std::wstring const& command)
     {
-        auto executableName = std::filesystem::path(ResolveExecutableValue(command)).filename().wstring();
+        auto [resolvedExecutable, unusedArguments] = ResolveCommandAndArguments(command, L"");
+        auto executableName = std::filesystem::path(resolvedExecutable).filename().wstring();
         if (executableName.size() >= 4 && CaseInsensitiveEqual{}(std::wstring_view(executableName).substr(executableName.size() - 4), L".exe"))
         {
             executableName.resize(executableName.size() - 4);
@@ -780,10 +941,11 @@ namespace
             throw std::invalid_argument("Command delay must be a non-negative integer");
         }
 
-        auto commandText = L"Start-Process -FilePath " + QuotePowerShellString(ResolveExecutableValue(command.command));
-        if (!command.arguments.empty())
+        auto [executablePath, arguments] = ResolveCommandAndArguments(command.command, command.arguments);
+        auto commandText = L"Start-Process -FilePath " + QuotePowerShellString(executablePath);
+        if (!arguments.empty())
         {
-            commandText += L" -ArgumentList " + QuotePowerShellString(command.arguments);
+            commandText += L" -ArgumentList " + QuotePowerShellString(arguments);
         }
         if (command.delayMilliseconds > 0)
         {
@@ -823,25 +985,18 @@ namespace
         return encoded;
     }
 
-    bool IsExecutableFile(std::filesystem::path const& path) noexcept
-    {
-        auto attributes = GetFileAttributesW(path.c_str());
-        return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
-    }
-
     std::optional<std::filesystem::path> FindPowerShellExecutable()
     {
         std::vector<std::filesystem::path> executableCandidates;
         auto addInstallPath = [&executableCandidates](wchar_t const* variableName, std::initializer_list<wchar_t const*> subPaths)
         {
-            std::vector<wchar_t> basePath(32768);
-            auto pathLength = GetEnvironmentVariableW(variableName, basePath.data(), static_cast<DWORD>(basePath.size()));
-            if (pathLength == 0 || pathLength >= basePath.size())
+            auto basePath = TryGetEnvironmentPath(variableName);
+            if (!basePath)
             {
                 return;
             }
 
-            std::filesystem::path candidate(std::wstring(basePath.data(), pathLength));
+            auto candidate = std::move(*basePath);
             for (auto const* subPath : subPaths)
             {
                 candidate /= subPath;
@@ -862,18 +1017,7 @@ namespace
             }
         }
 
-        std::vector<wchar_t> resolvedPath(32768);
-        auto resolvedLength = SearchPathW(nullptr, L"pwsh.exe", nullptr, static_cast<DWORD>(resolvedPath.size()), resolvedPath.data(), nullptr);
-        if (resolvedLength > 0 && resolvedLength < resolvedPath.size())
-        {
-            std::filesystem::path candidate(std::wstring(resolvedPath.data(), resolvedLength));
-            if (IsExecutableFile(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        return std::nullopt;
+        return FindExecutableOnPath(L"pwsh.exe");
     }
 
     void LaunchPowerShellCommand(std::wstring const& command, bool keepConsoleOpen)
@@ -1912,7 +2056,7 @@ namespace winrt::Trab::implementation
             bool keepConsoleOpen = false;
             while (std::getline(input, line))
             {
-                if (!line.empty() && line.back() == '\\r')
+                if (!line.empty() && line.back() == '\r')
                 {
                     line.pop_back();
                 }
@@ -2101,8 +2245,9 @@ namespace winrt::Trab::implementation
                     throw std::runtime_error("Command delay must be a non-negative integer");
                 }
                 auto delayMilliseconds = static_cast<long long>(std::llround(delayValue));
-                output << '\n' << to_string(ResolveExecutableValue(commandValue))
-                    << ';' << to_string(argumentsValue) << ';' << delayMilliseconds << ';';
+                auto [resolvedCommand, resolvedArguments] = ResolveCommandAndArguments(commandValue, argumentsValue);
+                output << '\n' << to_string(resolvedCommand)
+                    << ';' << to_string(resolvedArguments) << ';' << delayMilliseconds << ';';
                 if (command.imagePath.empty())
                 {
                     output << command.iconIndex;
